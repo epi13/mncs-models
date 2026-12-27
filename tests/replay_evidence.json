@@ -1,0 +1,11 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.models.replay_evidence",
+  "source": "replay_evidence.mncs",
+  "module": "mncs.models.replay_evidence",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [],
+  "environment_keys": [],
+  "required_capabilities": ["records"]
+}

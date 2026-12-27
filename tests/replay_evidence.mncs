@@ -1,0 +1,149 @@
+mncs 0.19;
+module mncs.models.replay_evidence;
+
+use mncs.std.application.v1 as app;
+use mncs.std.byte_writer.v1 as out;
+
+record Execution { canonical_path: bool, fallback: bool, host_subprocesses: u64 }
+record Selection { available_test_count: u64, selected_test_count: u64, selected_test_identities: [[byte; up_to 512]; up_to 128] }
+record Summary { authority: [byte; up_to 32], total: u64, passed: u64, failed: u64, verdict: [byte; up_to 16] }
+record NativeSummary {
+    compile_failures: u64, runtime_failures: u64, infrastructure_failures: u64,
+    setup_failures: u64, timeout_failures: u64, unsupported: u64, skipped: u64,
+    total: u64, passed: u64, failed: u64, verdict: [byte; up_to 16]
+}
+record Run { status: [byte; up_to 16], steps: u64 }
+record Assertion { authority: [byte; up_to 32], verdict: [byte; up_to 16] }
+record CaseRow { id: [byte; up_to 512], source: [byte; up_to 256], execution: Run, native_result: Assertion, verdict: [byte; up_to 16] }
+record Report { execution: Execution, summary: Summary, selection: Selection, native_suite_summary: NativeSummary, tests: [CaseRow; up_to 128], verdict: [byte; up_to 16] }
+record Counts { steps: u64, failed: u64 }
+
+fn equal(a: [byte; up_to 1024], b: [byte; up_to 1024]) -> (result: bool) {
+    if a.len != b.len { return false; }
+    iterate i over a carrying same: bool = true { next same = same && a[i] == b[i]; }
+    return same;
+}
+
+// An assertion failure is evidence. A failed or incomplete execution is not.
+fn inspect(report: Report, suite: [byte; up_to 1024]) -> (result: ApplicationExit) {
+    let refused: ApplicationExit = app.failure([105,110,99,111,109,112,108,101,116,101,32,110,97,116,105,118,101,32,97,115,115,101,114,116,105,111,110,32,101,118,105,100,101,110,99,101], 1);
+    let e: Execution = report.execution;
+    if !e.canonical_path || e.fallback || e.host_subprocesses != 0 { return refused; }
+    let n: NativeSummary = report.native_suite_summary;
+    if n.compile_failures != 0 || n.runtime_failures != 0 || n.infrastructure_failures != 0
+        || n.setup_failures != 0 || n.timeout_failures != 0 || n.unsupported != 0 || n.skipped != 0 { return refused; }
+    let s: Summary = report.summary;
+    let selected: Selection = report.selection;
+    let authority: [byte; up_to 32] = [110,97,116,105,118,101,95,115,117,105,116,101];
+    if !equal(s.authority, authority) || n.total == 0 || n.total != report.tests.len || s.total != n.total
+        || selected.available_test_count != n.total || selected.selected_test_count != n.total
+        || selected.selected_test_identities.len != n.total { return refused; }
+    let pass: [byte; up_to 16] = [80,65,83,83];
+    let fail_code: [byte; up_to 16] = [70,65,73,76];
+    let path: ByteWriter = out.append(out.append(out.append(out.open(), [116,101,115,116,115,47,110,97,116,105,118,101,47]), suite), [46,109,110,99,115]);
+    iterate i over report.tests carrying tally: Counts = Counts { steps: 0, failed: 0 } {
+        let row: CaseRow = report.tests[i];
+        let failed: bool = equal(row.verdict, fail_code);
+        if !equal(row.source, out.finish(path)) || row.id.len == 0 || !equal(row.id, selected.selected_test_identities[i])
+            || !equal(row.execution.status, [114,101,116,117,114,110,101,100]) || !equal(row.native_result.authority, authority)
+            || !equal(row.native_result.verdict, row.verdict) || (!failed && !equal(row.verdict, pass)) { return refused; }
+        iterate j over report.tests carrying unique: bool = true {
+            next unique = unique && (j >= i || !equal(row.id, report.tests[j].id));
+        }
+        if !unique { return refused; }
+        next tally = Counts { steps: tally.steps + row.execution.steps, failed: tally.failed + select(failed, 1, 0) };
+    }
+    let verdict: [byte; up_to 16] = select(tally.failed == 0, pass, fail_code);
+    if !equal(n.verdict, verdict) || !equal(s.verdict, verdict) || !equal(report.verdict, verdict)
+        || n.failed != tally.failed || n.passed != n.total - tally.failed || s.failed != n.failed || s.passed != n.passed { return refused; }
+    let label: [byte; up_to 16] = select(tally.failed == 0, [80,97,115,115,101,100,32], [70,97,105,108,101,100,32]);
+    return app.success(out.finish(out.put_u64(out.append(out.open(), label), tally.steps)));
+}
+
+// Wire fields map directly to the existing guidance and trial call interfaces.
+record Fact { cost: u64, verdict: [byte; up_to 16], observed_at: u64 }
+record Request { prepare: bool, decision_at: u64, facts: [Fact; 4] }
+record Boundary {
+    event: u64, question: u64, state: u64, decision_at: u64, established_reference: u64,
+    permitted_reference: u64, operation_contract: u64, resolved_operation: u64
+}
+record Evidence { event: u64, state: u64, reference: u64, authority: u64, available_at: u64, status: [byte; up_to 16] }
+record Candidate { operation: u64, contract: u64, evidence: Evidence, ready: bool, cost_known: bool, cost: u64 }
+record Problem {
+    boundary: Boundary, candidates: [Candidate; 4], ranking_reference: u64,
+    cost_unit: u64, max_candidates: u64, max_operation_cost: u64
+}
+record Prior { schema_version: [byte; up_to 64], problem: Problem }
+record Outcome {
+    event: u64, question: u64, state: u64, operation: u64, permitted_reference: u64,
+    source_reference: u64, reference: u64, authority: u64, observed_at: u64,
+    cost_unit: u64, cost: u64, kind: [byte; up_to 16], verdict: [byte; up_to 16], cost_known: bool
+}
+record Outcomes { schema_version: [byte; up_to 64], rows: [Outcome; 4] }
+
+fn candidate(op: u64, cost: u64, at: u64) -> (result: Candidate) {
+    let evidence: Evidence = Evidence { event: 1001, state: 201, reference: 800 + op, authority: 301, available_at: at, status: [80,114,101,115,101,110,116] };
+    return Candidate { operation: op, contract: 604, evidence: evidence, ready: true, cost_known: true, cost: cost };
+}
+
+fn outcome(op: u64, fact: Fact) -> (result: Outcome) {
+    return Outcome { event: 1001, question: 601, state: 201, operation: op, permitted_reference: 603,
+        source_reference: 1000, reference: 900 + op, authority: 301, observed_at: fact.observed_at,
+        cost_unit: 606, cost: fact.cost, kind: [79,98,115,101,114,118,101,100], verdict: fact.verdict, cost_known: true };
+}
+
+fn project(path: [byte; up_to 1024]) -> (result: ApplicationExit)
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+{
+    let request: Request = structured_project(path, [109,110,99,115,46,109,111,100,101,108,115,46,114,101,112,108,97,121,45,105,110,112,117,116,47,49], [123,125]);
+    let target: [byte; up_to 64] = [112,97,121,108,111,97,100,46,106,115,111,110];
+    let schema: [byte; up_to 64] = [109,110,99,115,46,109,111,100,101,108,115,46,114,101,112,108,97,121,45,112,97,121,108,111,97,100,47,49];
+    let refused: ApplicationExit = app.failure([105,110,118,97,108,105,100,32,114,101,112,108,97,121,32,99,104,114,111,110,111,108,111,103,121,32,111,114,32,112,97,121,108,111,97,100], 1);
+    let at: u64 = request.decision_at;
+    iterate i over request.facts carrying valid: bool = true {
+        let f: Fact = request.facts[i];
+        next valid = valid && (equal(f.verdict, [80,97,115,115,101,100]) || equal(f.verdict, [70,97,105,108,101,100]))
+            && (request.prepare == (f.observed_at <= at));
+    }
+    if !valid { return refused; }
+    if request.prepare {
+        iterate i over request.facts carrying cs: [Candidate; 4] = [candidate(0, 0, at); 4] {
+            next cs = replace(cs, i, candidate(i + 1, request.facts[i].cost, at));
+        }
+        let boundary: Boundary = Boundary { event: 1001, question: 601, state: 201, decision_at: at,
+            established_reference: 602, permitted_reference: 603, operation_contract: 604, resolved_operation: 0 };
+        let problem: Problem = Problem { boundary: boundary, candidates: cs, ranking_reference: 605,
+            cost_unit: 606, max_candidates: 8, max_operation_cost: 3000000 };
+        let prior: Prior = Prior { schema_version: schema, problem: problem };
+        if structured_write(target, schema, prior) == 0 { return refused; }
+    } else {
+        iterate i over request.facts carrying rows: [Outcome; 4] = [outcome(0, request.facts[0]); 4] {
+            next rows = replace(rows, i, outcome(i + 1, request.facts[i]));
+        }
+        let result_rows: Outcomes = Outcomes { schema_version: schema, rows: rows };
+        if structured_write(target, schema, result_rows) == 0 { return refused; }
+    }
+    return app.success([]);
+}
+
+fn main(context: ApplicationContext) -> (result: ApplicationExit)
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+{
+    if context.argv_count == 1 { return project(context.argv[0]); }
+    let suites: [[byte; up_to 32]; 4] = [[102,111,117,110,100,97,116,105,111,110], [99,111,109,112,111,115,105,116,105,111,110], [114,101,115,105,100,117,97,108], [103,117,105,100,97,110,99,101]];
+    iterate i over suites carrying names: ByteWriter = out.open() {
+        if context.argv_count == 2 {
+            if equal(suites[i], context.argv[0]) {
+                let report: Report = structured_project(context.argv[1], [109,110,99,115,46,116,101,115,116,45,114,101,115,117,108,116,47,49], [123,125]);
+                return inspect(report, suites[i]);
+            }
+        }
+        next names = out.put(out.append(names, suites[i]), 10);
+    }
+    if context.argv_count == 0 { return app.success(out.finish(names)); }
+    return app.failure([117,110,107,110,111,119,110,32,114,101,112,108,97,121,32,114,101,113,117,101,115,116], 2);
+}
