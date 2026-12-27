@@ -36,7 +36,9 @@ fn main(context: ApplicationContext) -> (result: ApplicationExit)
 {
     if (context.argv_count != 2 && context.argv_count != 3) || fs_list_count() != 0 { return app.failure([101,120,112,101,99,116,101,100,32,99,111,109,112,105,108,101,114,44,32,108,105,98,114,97,114,105,101,115,32,97,110,100,32,101,109,112,116,121,32,111,117,116,112,117,116], 2); }
     let live: bool = context.argv_count == 3;
-    if live && !verify.equal(context.argv[2], [108,105,118,101]) { return app.failure(context.argv[2], 2); }
+    if live {
+        if !verify.equal(context.argv[2], [108,105,118,101]) { return app.failure(context.argv[2], 2); }
+    }
     let p: residual.Plan = residual.plan();
     let blank: StageResult = StageResult { label: [], function: [], vm_steps: 0, duration_ms: 0, result_sha256: [], artifact_sha256: [] };
     let slots: [StageResult; 25] = [blank; 25];
