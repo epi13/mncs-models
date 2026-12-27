@@ -263,8 +263,30 @@ Set `MNCS_STDLIB_DIR` to use another Stdlib checkout. The native application
 in `tests/verification.mncs` selects suites and probes, checks complete passing
 Test reports against the selected identities and source paths, and admits
 step counts only from the requested module and function. It accepts up to 128
-tests per suite. Python launches commands, measures elapsed time, checks the
-compiler refusal diagnostic and packages receipts.
+tests per suite. The native executor runs each suite and its probes, checks
+the composition refusal for compiler error `MNE198`, and saves the raw
+reports with their hashes and timing in `execution.json`. Python packages
+the source and toolchain receipts for the replay workflow.
+
+To run a single suite directly from the repository root on Linux, choose an
+empty output directory and one of `foundation`, `composition`, `residual`,
+`guidance`, `replay` or `feasibility`.
+
+```sh
+bin="$PWD/../mncs-language/target/release/mncs"
+libs="$PWD/src:$PWD/experiments/first_guidance:$PWD/tests/fixtures:$PWD/../mncs-test/native:$PWD/../mncs-language/library"
+mkdir -p outputs/new-composition
+"$bin" run-app tests/execute.json --library ../mncs-test/native \
+  --library ../mncs-stdlib/library --grant-time ticker \
+  --grant-process executor="$bin" --grant-structured records \
+  --grant-fs output=outputs/new-composition --step-budget 60000000 \
+  -- "$bin" "$libs" composition
+```
+
+A failed run can leave partial reports. Use a fresh directory for each
+attempt and require a successful exit and the final `execution.json`.
+
+
 See [the native foundation](docs/NATIVE_FOUNDATION.md) for authoring instructions,
 numerical contracts, the synthetic proving ground and source-bound execution
 receipts under `outputs/foundation/`. The broader graph architecture described

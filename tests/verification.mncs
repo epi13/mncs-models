@@ -13,7 +13,7 @@ record Selection {
     selected_test_identities: [[byte; up_to 512]; up_to 128]
 }
 record CaseRow { id: [byte; up_to 512], source: [byte; up_to 256], verdict: [byte; up_to 16], status: [byte; up_to 16] }
-record Report { summary: Summary, selection: Selection, tests: [CaseRow; up_to 128], verdict: [byte; up_to 16] }
+record Report { schema_version: [byte; up_to 64], summary: Summary, selection: Selection, tests: [CaseRow; up_to 128], verdict: [byte; up_to 16] }
 record Suite { name: [byte; up_to 32], minimum: u64, probes: [[byte; up_to 32]; up_to 6] }
 
 fn equal(a: [byte; up_to 1024], b: [byte; up_to 1024]) -> (result: bool) {
@@ -26,6 +26,7 @@ fn equal(a: [byte; up_to 1024], b: [byte; up_to 1024]) -> (result: bool) {
 
 fn accepted(report: Report, suite: Suite) -> (result: bool) {
     let s: Summary = report.summary;
+    if !equal(report.schema_version, [109,110,99,115,46,116,101,115,116,45,114,101,115,117,108,116,47,49]) { return false; }
     let chosen: Selection = report.selection;
     let pass: [byte; up_to 16] = [80,65,83,83];
     if !equal(s.authority, [110,97,116,105,118,101,95,115,117,105,116,101]) || !equal(s.verdict, pass) || !equal(report.verdict, pass) { return false; }
@@ -47,8 +48,20 @@ fn accepted(report: Report, suite: Suite) -> (result: bool) {
 
 record Invocation { status: [byte; up_to 16], steps: u64 }
 record Observation {
+    schema_version: [byte; up_to 64],
     status: [byte; up_to 16], namespace: [byte; up_to 128],
     function: [byte; up_to 128], call: Invocation
+}
+
+fn valid_call(suite: Suite, observed: Observation, probe: [byte; up_to 1024]) -> (result: bool) {
+    if !equal(observed.schema_version, [109,110,99,115,46,97,112,112,108,105,99,97,116,105,111,110,45,99,97,108,108,47,49]) { return false; }
+    let expected: ByteWriter = out.append(out.append(out.append(out.open(), [109,110,99,115,46,109,111,100,101,108,115,46]), suite.name), [95,116,101,115,116,115]);
+    let returned: [byte; up_to 16] = [114,101,116,117,114,110,101,100];
+    iterate i over suite.probes carrying known: bool = false {
+        next known = known || equal(suite.probes[i], probe);
+    }
+    return known && equal(observed.function, probe) && equal(observed.namespace, out.finish(expected))
+        && equal(observed.status, returned) && equal(observed.call.status, returned);
 }
 
 fn measurement(suite: Suite, path: [byte; up_to 1024], probe: [byte; up_to 1024]) -> (result: ApplicationExit)
@@ -56,24 +69,14 @@ fn measurement(suite: Suite, path: [byte; up_to 1024], probe: [byte; up_to 1024]
     effect structured_read authorized_by records
 {
     let observed: Observation = structured_project(path, [109,110,99,115,46,97,112,112,108,105,99,97,116,105,111,110,45,99,97,108,108,47,49], [123,34,110,97,109,101,115,112,97,99,101,34,58,34,109,111,100,117,108,101,34,125]);
-    let expected: ByteWriter = out.append(out.append(out.append(out.open(), [109,110,99,115,46,109,111,100,101,108,115,46]), suite.name), [95,116,101,115,116,115]);
-    let returned: [byte; up_to 16] = [114,101,116,117,114,110,101,100];
-    iterate i over suite.probes carrying known: bool = false {
-        next known = known || equal(suite.probes[i], probe);
-    }
-    if !known || !equal(observed.function, probe) || !equal(observed.namespace, out.finish(expected))
-        || !equal(observed.status, returned) || !equal(observed.call.status, returned) {
+    if !valid_call(suite, observed, probe) {
         return app.failure([105,110,118,97,108,105,100,32,110,97,116,105,118,101,32,109,101,97,115,117,114,101,109,101,110,116], 1);
     }
     return app.success(out.finish(out.put_u64(out.open(), observed.call.steps)));
 }
 
-fn main(context: ApplicationContext) -> (result: ApplicationExit)
-    capability records
-    effect structured_read authorized_by records
-{
-    if context.argv_count < 1 || context.argv_count > 3 { return app.failure([101,120,112,101,99,116,101,100,32,115,117,105,116,101,32,97,110,100,32,111,112,116,105,111,110,97,108,32,114,101,112,111,114,116], 2); }
-    let suites: [Suite; 6] = [
+fn catalog() -> (result: [Suite; 6]) {
+    return [
         // foundation
         Suite { name: [102,111,117,110,100,97,116,105,111,110], minimum: 14, probes: [] },
         // composition
@@ -87,6 +90,14 @@ fn main(context: ApplicationContext) -> (result: ApplicationExit)
         // feasibility
         Suite { name: [102,101,97,115,105,98,105,108,105,116,121], minimum: 5, probes: [] }
     ];
+}
+
+fn main(context: ApplicationContext) -> (result: ApplicationExit)
+    capability records
+    effect structured_read authorized_by records
+{
+    if context.argv_count < 1 || context.argv_count > 3 { return app.failure([101,120,112,101,99,116,101,100,32,115,117,105,116,101,32,97,110,100,32,111,112,116,105,111,110,97,108,32,114,101,112,111,114,116], 2); }
+    let suites: [Suite; 6] = catalog();
     let all: bool = equal(context.argv[0], [97,108,108]);
     iterate i over suites carrying names: ByteWriter = out.open() {
         let suite: Suite = suites[i];

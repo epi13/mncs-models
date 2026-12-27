@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMON = Path(subprocess.check_output(
@@ -14,7 +15,11 @@ COMMON = Path(subprocess.check_output(
 FAMILY = COMMON.parent.parent
 LANG = Path(os.environ.get("MNCS_LANGUAGE_DIR", FAMILY / "mncs-language"))
 TEST = Path(os.environ.get("MNCS_TEST_DIR", FAMILY / "mncs-test"))
-BIN = Path(os.environ.get("MNCS_BIN", LANG / "target/debug/mncs"))
+BIN = Path(os.environ.get("MNCS_BIN", LANG / "target/debug/mncs")).resolve()
+STDLIB = Path(os.environ.get("MNCS_STDLIB_DIR", FAMILY / "mncs-stdlib")).resolve()
+LIBRARIES = os.pathsep.join(str(p.resolve()) for p in (
+    ROOT / "src", ROOT / "experiments/first_guidance", ROOT / "tests/fixtures",
+    TEST / "native", LANG / "library"))
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -25,26 +30,31 @@ def sources():
 def revision(path):
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=path, text=True).strip()
 
-def verification(suite, result=None, probe=None):
-    command = [str(BIN), "run-app", str(ROOT / "tests/verification.json"),
-               "--library", str(Path(os.environ.get("MNCS_STDLIB_DIR", FAMILY / "mncs-stdlib")).resolve() / "library"),
-               "--grant-structured", "records", "--step-budget", "3000000", "--", suite]
-    if result is not None:
-        command.append(result.name)
-    if probe is not None:
-        command.append(probe)
-    checked = subprocess.run(command, cwd=result.parent if result else ROOT,
-                             capture_output=True, text=True, timeout=180)
-    if checked.returncode:
-        raise SystemExit(checked.stderr or "Native verification failed")
-    return checked.stdout.split()
+def verification(suite):
+    command = [str(BIN), "run-app", "tests/verification.json",
+               "--library", str(STDLIB / "library"), "--grant-structured", "records",
+               "--step-budget", "3000000", "--", suite]
+    return subprocess.check_output(command, cwd=ROOT, text=True, timeout=180).split()
+
+
+def execute(suite, out):
+    with tempfile.TemporaryDirectory(dir=out) as work:
+        command = [str(BIN), "run-app", "tests/execute.json", "--library", str(TEST / "native"),
+                   "--library", str(STDLIB / "library"), "--grant-time", "ticker",
+                   "--grant-process", f"executor={BIN}", "--grant-structured", "records",
+                   "--grant-fs", f"output={work}", "--step-budget", "60000000",
+                   "--", str(BIN), LIBRARIES, suite]
+        subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, check=True, timeout=1500)
+        execution = json.loads((Path(work) / "execution.json").read_bytes())
+        for artifact in Path(work).iterdir():
+            artifact.replace(out / artifact.name)
+        return execution
 
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--output-root", default="outputs", help="Separate evidence directory; preserve previous receipts")
 parser.add_argument("--suite", default="all")
 args = parser.parse_args()
-libraries = ["--library", "src", "--library", "experiments/first_guidance", "--library", "tests/fixtures", "--library", str(TEST / "native"), "--library", str(LANG / "library")]
 # Match the native Test tool's shared, toolchain-scoped cache convention.
 cache_scope = hashlib.sha256(str(BIN.resolve()).encode()).hexdigest()[:16]
 os.environ.setdefault("MNCS_NATIVE_APPLICATION_CACHE_DIR", str(COMMON / "mncs-native-application-cache" / cache_scope))
@@ -59,52 +69,30 @@ for suite in verification(args.suite):
     # Invalidate stale successful evidence before beginning a new attempt.
     receipt_path.unlink(missing_ok=True)
     result.unlink(missing_ok=True)
-    command = [str(BIN), "test", f"tests/native/{suite}.mncs", *libraries,
-               "--step-budget", "3000000", "--format", "text", "--result", str(result)]
-    suite_started_at_unix_ms = time.time_ns() // 1000000
-    start = time.monotonic()
-    run = subprocess.run(command, cwd=ROOT, timeout=180)
-    elapsed = time.monotonic() - start
-    suite_finished_at_unix_ms = time.time_ns() // 1000000
-    if run.returncode or not result.is_file():
-        raise SystemExit(run.returncode or 1)
-    probes = verification(suite, result)
-    data = json.loads(result.read_text())
+    (out / "execution.json").unlink(missing_ok=True)
+    execution = execute(suite, out)
+    data = json.loads(result.read_bytes())
     measurements = {}
-    for function in probes:
-        path = out / f"{function}.json"
-        path.unlink(missing_ok=True)
-        call = [str(BIN), "call", f"tests/native/{suite}.mncs", "--module",
-                f"mncs.models.{suite}_tests", "--function", function, "--args-json", "[]",
-                *libraries, "--step-budget", "3000000", "--result", str(path)]
-        start_call = time.monotonic()
-        called = subprocess.run(call, cwd=ROOT, capture_output=True, text=True, timeout=180)
-        wall_call = time.monotonic() - start_call
-        if called.returncode or not path.is_file():
-            raise SystemExit(called.stderr + called.stdout)
-        steps, = verification(suite, path, function)
-        measurements[function] = {"sha256": digest(path), "steps": int(steps)}
-        if suite == "guidance":
-            measurements[function].update(wall_seconds=wall_call, scope="complete native invocation including fixture construction; wall includes CLI compilation/cache/transport")
-    if suite == "composition":
-        pressure = out / "compact-view-refusal.json"
-        refusal = subprocess.run([str(BIN), "test", "tests/pressures/compact_view_refusal.mncs", *libraries, "--format", "json"], cwd=ROOT, capture_output=True, text=True, timeout=60)
-        refused = json.loads(refusal.stdout)
-        if refusal.returncode == 0 or "MNE198" not in json.dumps(refused.get("failure", {})):
-            raise SystemExit("Expected native view-update refusal was not reproduced")
-        pressure.write_text(json.dumps(refused, indent=2) + "\n")
-        measurements["compact_view_update"] = {"sha256": digest(pressure), "status": "expected_refusal", "diagnostic": "MNE198"}
+    for probe in execution["probes"]:
+        measurements[probe["name"]] = {
+            "sha256": probe["sha256"], "steps": probe["steps"],
+            "wall_seconds": probe["duration_ms"] / 1000,
+            "scope": "complete native invocation including fixture construction; wall includes CLI compilation/cache/transport",
+        }
+    if execution["refusal_sha256"]:
+        measurements["compact_view_update"] = {"sha256": execution["refusal_sha256"],
+                                               "status": "expected_refusal", "diagnostic": "MNE198"}
     if sources() != source_hashes or digest(BIN) != binary_hash:
         raise SystemExit("Source or compiler changed during verification")
     receipt = {
         "schema": "mncs.models.verification-evidence/1", "suite": suite,
         "boundary": "native bounded models, DAGs, residual and operation-guidance contracts; mechanical verification only; activity audit is observational, not predictive utility; no operational integration or family conformance claim",
-        "result_sha256": digest(result), "native_run_id": data["run_id"],
+        "result_sha256": execution["result_sha256"], "native_run_id": data["run_id"],
         "summary": data["summary"], "execution": data["execution"],
-        "suite_wall_seconds": elapsed, "wall_scope": "compilation and suite, not inference-only latency",
+        "suite_wall_seconds": execution["duration_ms"] / 1000, "wall_scope": "compilation and suite, not inference-only latency",
         "verification_started_at_unix_ms": verification_started_at_unix_ms,
-        "suite_started_at_unix_ms": suite_started_at_unix_ms,
-        "suite_finished_at_unix_ms": suite_finished_at_unix_ms,
+        "suite_started_at_unix_ms": execution["started_ms"],
+        "suite_finished_at_unix_ms": execution["finished_ms"],
         "chronology_scope": "Host clock observations, not authenticated custody or an independent clock attestation",
         "source_sha256": source_hashes, "compiler_binary_sha256": binary_hash,
         "observed_language_checkout": revision(LANG), "observed_test_checkout": revision(TEST),

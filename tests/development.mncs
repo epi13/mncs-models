@@ -5,6 +5,7 @@ use mncs.std.application.v1 as app;
 use mncs.std.process.v1 as proc;
 use mncs.std.byte_writer.v1 as out;
 use mncs.test.identity_pages as ids;
+use mncs.models.artifacts as artifacts;
 use study.reference as reference;
 
 record CaseSpec { id: [byte; up_to 16], partition: [byte; up_to 32], changed_region: [byte; up_to 32] }
@@ -39,34 +40,6 @@ fn run(context: ApplicationContext, source: [byte; up_to 1024], selector: [byte;
     };
     return process_run(request);
 }
-
-fn save(name: [byte; up_to 64], add_newline: bool, pages: [[byte; up_to 4096]; up_to 1024]) -> (result: bool)
-    capability output
-    effect fs_write authorized_by output
-{
-    if pages.len == 0 { return false; }
-    let pad: [byte; 64] = [0; 64];
-    let newline: [byte; up_to 64] = [10];
-    let index: u64 = fs_create_file(name, pad[0..0]);
-    iterate i over pages carrying total: u64 = 0 {
-        let page: [byte; up_to 4096] = pages[i];
-        iterate j up_to 64 carrying written: u64 = 0 {
-            let at: u64 = j * 64;
-            if at < page.len {
-                let left: u64 = page.len - at;
-                let n: u64 = select(left < 64, left, 64);
-                let buf: [byte; 64] = copy_span(pad, 0, page, at, n);
-                if fs_append_bytes_at(index, buf[0..n]) != n { return false; }
-            }
-            next written = written + 1;
-        }
-        next total = total + page.len;
-    }
-    if total == 0 { return false; }
-    if add_newline { return fs_append_bytes_at(index, newline) == 1; }
-    return true;
-}
-
 
 record Execution { canonical_path: bool, fallback: bool, host_subprocesses: u64 }
 record NativeSummary {
@@ -152,7 +125,7 @@ fn main(context: ApplicationContext) -> (result: ApplicationExit)
     let clean: ProcessCapture = run(context, [101,120,112,101,114,105,109,101,110,116,115,47,102,105,114,115,116,95,103,117,105,100,97,110,99,101,47,114,101,102,101,114,101,110,99,101,95,116,101,115,116,115,46,109,110,99,115], [114,101,102,101,114,101,110,99,101,95]);
     if !complete(clean) || clean.exit_code != 0 { return app.failure([114,101,102,101,114,101,110,99,101,32,101,120,101,99,117,116,105,111,110,32,102,97,105,108,101,100], 1); }
     let baseline: Report = structured_decode_project(clean.stdout, [], [123,125]);
-    if !admitted(baseline, [114,101,102,101,114,101,110,99,101], clean.exit_code) || !save([114,101,102,101,114,101,110,99,101,46,106,115,111,110], false, clean.stdout) {
+    if !admitted(baseline, [114,101,102,101,114,101,110,99,101], clean.exit_code) || !artifacts.save([114,101,102,101,114,101,110,99,101,46,106,115,111,110], false, clean.stdout) {
         return app.failure([105,110,118,97,108,105,100,32,114,101,102,101,114,101,110,99,101], 1);
     }
     let empty_id: [byte; up_to 512] = [];
@@ -176,7 +149,7 @@ fn main(context: ApplicationContext) -> (result: ApplicationExit)
         let name: [byte; 64] = copy_span(pad, 0, spec.id, 0, spec.id.len);
         let ext: [byte; 14] = [46,102,101,97,116,117,114,101,115,46,106,115,111,110];
         let snapshot_name: [byte; 64] = copy_span(name, spec.id.len, ext, 0, 14);
-        if !save(snapshot_name[0..spec.id.len + 14], true, structured_encode(snapshot)) { return app.failure(spec.id, 1); }
+        if !artifacts.save(snapshot_name[0..spec.id.len + 14], true, structured_encode(snapshot)) { return app.failure(spec.id, 1); }
         let selector: ByteWriter = out.put(out.append(out.open(), spec.id), 95);
         let capture: ProcessCapture = run(context, [101,120,112,101,114,105,109,101,110,116,115,47,102,105,114,115,116,95,103,117,105,100,97,110,99,101,47,100,101,118,101,108,111,112,109,101,110,116,95,116,101,115,116,115,46,109,110,99,115], out.finish(selector));
         if !complete(capture) { return app.failure([116,101,115,116,32,101,120,101,99,117,116,105,111,110,32,102,97,105,108,101,100], 1); }
@@ -184,7 +157,7 @@ fn main(context: ApplicationContext) -> (result: ApplicationExit)
         if !admitted(report, spec.id, capture.exit_code) { return app.failure(spec.id, 1); }
         let suffix: [byte; 5] = [46,106,115,111,110];
         let file: [byte; 64] = copy_span(name, spec.id.len, suffix, 0, 5);
-        if !save(file[0..spec.id.len + 5], false, capture.stdout) { return app.failure(spec.id, 1); }
+        if !artifacts.save(file[0..spec.id.len + 5], false, capture.stdout) { return app.failure(spec.id, 1); }
         let rows: [Row; 3] = report.tests;
         let group: Group = Group {
             id: spec.id, history_before: state.history,
@@ -200,6 +173,6 @@ fn main(context: ApplicationContext) -> (result: ApplicationExit)
         reference_sha256: ids.hex(sha256_pages(clean.stdout)), reference_duration_ms: clean.duration_ms,
         groups: state.groups, history_after: state.history, reference_traces: reference.traces(), observed_at: clock_read(),
         chronology_limit: [67,111,110,116,114,111,108,108,101,100,32,100,101,118,101,108,111,112,109,101,110,116,32,114,101,112,108,97,121,32,117,115,105,110,103,32,116,104,101,32,99,108,101,97,110,32,114,101,102,101,114,101,110,99,101,32,97,110,100,32,101,97,114,108,105,101,114,32,111,117,116,99,111,109,101,115,32,111,110,108,121,46,32,78,111,32,104,101,108,100,45,111,117,116,32,101,118,105,100,101,110,99,101,46] };
-    if !save([100,101,118,101,108,111,112,109,101,110,116,46,106,115,111,110], true, structured_encode(result_data)) { return app.failure([99,97,110,110,111,116,32,112,117,98,108,105,115,104,32,100,101,118,101,108,111,112,109,101,110,116], 1); }
+    if !artifacts.save([100,101,118,101,108,111,112,109,101,110,116,46,106,115,111,110], true, structured_encode(result_data)) { return app.failure([99,97,110,110,111,116,32,112,117,98,108,105,115,104,32,100,101,118,101,108,111,112,109,101,110,116], 1); }
     return app.success([100,101,118,101,108,111,112,109,101,110,116,46,106,115,111,110]);
 }

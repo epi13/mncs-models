@@ -1,0 +1,145 @@
+mncs 0.19;
+module mncs.models.execute;
+
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+use mncs.std.byte_writer.v1 as out;
+use mncs.test.identity_pages as ids;
+use mncs.models.verification as verify;
+use mncs.models.artifacts as artifacts;
+
+record Diagnostic { code: [byte; up_to 32], severity: [byte; up_to 16] }
+record Failure { diagnostics: [Diagnostic; up_to 64] }
+record Refusal { schema_version: [byte; up_to 64], classification: [byte; up_to 64], failure: Failure }
+record Probe { name: [byte; up_to 32], steps: u64, duration_ms: u64, sha256: [byte; up_to 64] }
+record Receipt {
+    schema_version: [byte; up_to 64], suite: [byte; up_to 32],
+    started_ms: u64, finished_ms: u64, duration_ms: u64,
+    result_sha256: [byte; up_to 64], probes: [Probe; up_to 6], refusal_sha256: [byte; up_to 64]
+}
+
+fn run(context: ApplicationContext, args: [[byte; up_to 1024]; up_to 256]) -> (result: ProcessCapture)
+    capability executor
+    effect process_run authorized_by executor
+{
+    let libs: proc.EnvironmentEntry = proc.EnvironmentEntry { key: [77,78,67,83,95,76,73,66,82,65,82,89,95,80,65,84,72], value: context.argv[1] };
+    let limits: ProcessResourceEnvelope = ProcessResourceEnvelope {
+        memory_high_bytes: 0, memory_max_bytes: 0, swap_max_bytes: 0, has_swap_max: false, process_max: 0
+    };
+    let request: ProcessRequest = ProcessRequest {
+        program: context.argv[0], current_dir: context.current_dir, argv: args, argv_count: args.len,
+        environment: [libs], environment_count: 1, resources: limits,
+        stdin: [], stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 4194304, stderr_limit: 4096, deadline_ms: 180000
+    };
+    return process_run(request);
+}
+
+fn complete(capture: ProcessCapture, code: i64) -> (result: bool) {
+    return capture.has_exit_code && capture.exit_code == code && capture.success == (code == 0)
+        && !capture.timed_out && !capture.stdout_truncated && !capture.stderr_truncated && capture.stdout.len > 0;
+}
+
+fn pressure(context: ApplicationContext) -> (result: [byte; up_to 64])
+    capability executor
+    capability records
+    capability output
+    effect process_run authorized_by executor
+    effect structured_read authorized_by records
+    effect sha256_digest authorized_by records
+    effect fs_write authorized_by output
+{
+    let capture: ProcessCapture = run(context, [[116,101,115,116], [116,101,115,116,115,47,112,114,101,115,115,117,114,101,115,47,99,111,109,112,97,99,116,95,118,105,101,119,95,114,101,102,117,115,97,108,46,109,110,99,115], [45,45,102,111,114,109,97,116], [106,115,111,110]]);
+    if !complete(capture, 4) { return []; }
+    let report: Refusal = structured_decode_project(capture.stdout, [], [123,125]);
+    if !verify.equal(report.schema_version, [109,110,99,115,46,116,101,115,116,45,114,101,115,117,108,116,47,49]) { return []; }
+    if !verify.equal(report.classification, [99,111,109,112,105,108,101,95,102,97,105,108,117,114,101]) { return []; }
+    iterate i over report.failure.diagnostics carrying found: bool = false {
+        let d: Diagnostic = report.failure.diagnostics[i];
+        next found = found || (verify.equal(d.code, [77,78,69,49,57,56]) && verify.equal(d.severity, [101,114,114,111,114]));
+    }
+    if !found { return []; }
+    if !artifacts.save([99,111,109,112,97,99,116,45,118,105,101,119,45,114,101,102,117,115,97,108,46,106,115,111,110], false, capture.stdout) { return []; }
+    return ids.hex(sha256_pages(capture.stdout));
+}
+
+fn execute(context: ApplicationContext, suite: Suite) -> (result: ApplicationExit)
+    capability executor
+    capability records
+    capability output
+    capability ticker
+    effect clock_read authorized_by ticker
+    effect process_run authorized_by executor
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+    effect fs_write authorized_by output
+{
+    let source: ByteWriter = out.append(out.append(out.append(out.open(), [116,101,115,116,115,47,110,97,116,105,118,101,47]), suite.name), [46,109,110,99,115]);
+    let namespace: ByteWriter = out.append(out.append(out.append(out.open(), [109,110,99,115,46,109,111,100,101,108,115,46]), suite.name), [95,116,101,115,116,115]);
+    let started: u64 = clock_read();
+    let tests: ProcessCapture = run(context, [[116,101,115,116], out.finish(source), [45,45,102,111,114,109,97,116], [106,115,111,110], [45,45,115,116,101,112,45,98,117,100,103,101,116], [51,48,48,48,48,48,48]]);
+    let finished: u64 = clock_read();
+    if !complete(tests, 0) { return app.failure([115,117,105,116,101,32,101,120,101,99,117,116,105,111,110,32,102,97,105,108,101,100], 1); }
+    let report: Report = structured_decode_project(tests.stdout, [], [123,125]);
+    if !verify.accepted(report, suite) { return app.failure([105,110,99,111,109,112,108,101,116,101,32,110,97,116,105,118,101,32,114,101,115,117,108,116], 1); }
+    if !artifacts.save([110,97,116,105,118,101,45,114,101,115,117,108,116,46,106,115,111,110], false, tests.stdout) { return app.failure(suite.name, 1); }
+    let blank: Probe = Probe { name: [], steps: 0, duration_ms: 0, sha256: [] };
+    iterate i over suite.probes carrying probes: [Probe; 6] = [blank; 6] {
+        let name: [byte; up_to 32] = suite.probes[i];
+        let call: ProcessCapture = run(context, [[99,97,108,108], out.finish(source), [45,45,109,111,100,117,108,101], out.finish(namespace),
+            [45,45,102,117,110,99,116,105,111,110], name, [45,45,97,114,103,115,45,106,115,111,110], [91,93], [45,45,115,116,101,112,45,98,117,100,103,101,116], [51,48,48,48,48,48,48]]);
+        if !complete(call, 0) { return app.failure(name, 1); }
+        let observed: Observation = structured_decode_project(call.stdout, [], [123,34,110,97,109,101,115,112,97,99,101,34,58,34,109,111,100,117,108,101,34,125]);
+        if !verify.valid_call(suite, observed, name) { return app.failure(name, 1); }
+        let pad: [byte; 64] = [0; 64];
+        let suffix: [byte; 5] = [46,106,115,111,110];
+        let file: [byte; 64] = copy_span(copy_span(pad, 0, name, 0, name.len), name.len, suffix, 0, 5);
+        if !artifacts.save(file[0..name.len + 5], false, call.stdout) { return app.failure(name, 1); }
+        next probes = replace(probes, i, Probe { name: name, steps: observed.call.steps, duration_ms: call.duration_ms,
+            sha256: ids.hex(sha256_pages(call.stdout)) });
+    }
+    let composition: bool = verify.equal(suite.name, [99,111,109,112,111,115,105,116,105,111,110]);
+    let refusal: [byte; up_to 64] = check_pressure(context, composition);
+    if composition && refusal.len != 64 { return app.failure([101,120,112,101,99,116,101,100,32,77,78,69,49,57,56], 1); }
+    let receipt: Receipt = Receipt { schema_version: [109,110,99,115,46,109,111,100,101,108,115,46,101,120,101,99,117,116,105,111,110,47,49], suite: suite.name,
+        started_ms: started, finished_ms: finished, duration_ms: tests.duration_ms,
+        result_sha256: ids.hex(sha256_pages(tests.stdout)), probes: probes[0..suite.probes.len], refusal_sha256: refusal };
+    if !artifacts.save([101,120,101,99,117,116,105,111,110,46,106,115,111,110], true, structured_encode(receipt)) { return app.failure(suite.name, 1); }
+    return app.success(suite.name);
+}
+
+fn check_pressure(context: ApplicationContext, required: bool) -> (result: [byte; up_to 64])
+    capability executor
+    capability records
+    capability output
+    effect process_run authorized_by executor
+    effect structured_read authorized_by records
+    effect sha256_digest authorized_by records
+    effect fs_write authorized_by output
+{
+    if required { return pressure(context); }
+    return [];
+}
+
+fn main(context: ApplicationContext) -> (result: ApplicationExit)
+    capability executor
+    capability records
+    capability output
+    capability ticker
+    effect clock_read authorized_by ticker
+    effect process_run authorized_by executor
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+    effect fs_write authorized_by output
+    effect fs_list authorized_by output
+{
+    if context.argv_count != 3 || fs_list_count() != 0 { return app.failure([101,120,112,101,99,116,101,100,32,101,120,101,99,117,116,111,114,44,32,108,105,98,114,97,114,105,101,115,44,32,115,117,105,116,101,32,97,110,100,32,101,109,112,116,121,32,111,117,116,112,117,116], 2); }
+    let suites: [Suite; 6] = verify.catalog();
+    iterate i over suites carrying checked: u64 = 0 {
+        if verify.equal(suites[i].name, context.argv[2]) { return execute(context, suites[i]); }
+        next checked = checked + 1;
+    }
+    return app.failure([117,110,107,110,111,119,110,32,115,117,105,116,101], 2);
+}
