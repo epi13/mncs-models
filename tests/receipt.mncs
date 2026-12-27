@@ -112,7 +112,7 @@ fn matches(name: [byte; up_to 1024], expected: [byte; up_to 64]) -> (result: boo
     return false;
 }
 
-fn bound(run: Receipt, suite: Suite) -> (result: bool)
+fn bound(run: Receipt, suite: Suite, prefix: [byte; up_to 32]) -> (result: bool)
     capability tree
     capability records
     effect fs_list authorized_by tree
@@ -120,12 +120,14 @@ fn bound(run: Receipt, suite: Suite) -> (result: bool)
     effect sha256_digest authorized_by records
 {
     if run.probes.len != suite.probes.len { return false; }
-    if !matches([110,97,116,105,118,101,45,114,101,115,117,108,116,46,106,115,111,110], run.result_sha256) { return false; }
+    if !matches(executor.scoped(prefix, [110,97,116,105,118,101,45,114,101,115,117,108,116,46,106,115,111,110]), run.result_sha256) { return false; }
     iterate i over run.probes carrying checked: u64 = 0 {
         let probe: Probe = run.probes[i];
         if !verify.equal(probe.name, suite.probes[i]) { return false; }
-        let filename: ByteWriter = out.append(out.append(out.open(), probe.name), [46,106,115,111,110]);
-        if !matches(out.finish(filename), probe.sha256) { return false; }
+        let pad: [byte; 64] = [0; 64];
+        let suffix: [byte; 5] = [46,106,115,111,110];
+        let file: [byte; 64] = copy_span(copy_span(pad, 0, probe.name, 0, probe.name.len), probe.name.len, suffix, 0, 5);
+        if !matches(executor.scoped(prefix, file[0..probe.name.len + 5]), probe.sha256) { return false; }
         next checked = checked + 1;
     }
     if verify.equal(suite.name, [99,111,109,112,111,115,105,116,105,111,110]) {
@@ -166,7 +168,7 @@ fn main(context: ApplicationContext) -> (result: PagedApplicationExit)
     let catalog: [Suite; 6] = verify.catalog();
     iterate i over catalog carrying valid: bool = false {
         if verify.equal(catalog[i].name, run.suite) {
-            if !bound(run, catalog[i]) { return reject([114,97,119,32,101,118,105,100,101,110,99,101,32,109,105,115,109,97,116,99,104]); }
+            if !bound(run, catalog[i], []) { return reject([114,97,119,32,101,118,105,100,101,110,99,101,32,109,105,115,109,97,116,99,104]); }
         }
         next valid = valid || verify.equal(catalog[i].name, run.suite);
     }

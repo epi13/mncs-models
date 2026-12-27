@@ -1,0 +1,11 @@
+mncs 0.19;
+module mncs.models.launcher;
+use mncs.std.application.v1 as app;
+
+fn main(context: ApplicationContext) -> (result: ApplicationExit) {
+    if context.argv_count == 1 {
+        if context.argv[0] == [114,117,110] { return app.success([114,117,110]); }
+        if context.argv[0] == [99,104,101,99,107] { return app.success([99,104,101,99,107]); }
+    }
+    return app.failure([101,120,112,101,99,116,101,100,32,114,117,110,32,111,114,32,99,104,101,99,107,10], 2);
+}

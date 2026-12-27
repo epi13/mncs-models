@@ -11,6 +11,8 @@ Declared capabilities (declarations do not establish execution health):
 Semantic sources and ownership: `.mncs/projections.json`.
 <!-- MNCS:generated:end -->
 
+See [native Models verification](docs/NATIVE_VERIFICATION.md) for the six-suite launcher and evidence checker.
+
 Canonical MNCS model construction and composition layer for machine-native ML/AI systems.
 
 > **Core thesis:** a model is an explicit, typed computational structure assembled from composable primitives. Named architectures are useful recipes and research references, not the ontology of the repository.

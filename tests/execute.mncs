@@ -63,7 +63,18 @@ fn pressure(context: ApplicationContext) -> (result: [byte; up_to 64])
     return ids.hex(sha256_pages(capture.stdout));
 }
 
-fn execute(context: ApplicationContext, suite: Suite) -> (result: ApplicationExit)
+// Batch mode shares one empty evidence grant. Scope each suite's files
+// without changing the single-suite filenames consumed by receipt.mncs.
+fn scoped(prefix: [byte; up_to 32], name: [byte; up_to 64]) -> (result: [byte; up_to 64]) {
+    if prefix.len == 0 { return name; }
+    let pad: [byte; 64] = [0; 64];
+    let start: u64 = prefix.len + 1;
+    let base: [byte; 64] = replace(copy_span(pad, 0, prefix, 0, prefix.len), prefix.len, 45);
+    let path: [byte; 64] = copy_span(base, start, name, 0, name.len);
+    return path[0..start + name.len];
+}
+
+fn execute(context: ApplicationContext, suite: Suite, prefix: [byte; up_to 32]) -> (result: ApplicationExit)
     capability executor
     capability records
     capability output
@@ -83,7 +94,7 @@ fn execute(context: ApplicationContext, suite: Suite) -> (result: ApplicationExi
     if !complete(tests, 0) { return app.failure([115,117,105,116,101,32,101,120,101,99,117,116,105,111,110,32,102,97,105,108,101,100], 1); }
     let report: Report = structured_decode_project(tests.stdout, [], [123,125]);
     if !verify.accepted(report, suite) { return app.failure([105,110,99,111,109,112,108,101,116,101,32,110,97,116,105,118,101,32,114,101,115,117,108,116], 1); }
-    if !artifacts.save([110,97,116,105,118,101,45,114,101,115,117,108,116,46,106,115,111,110], false, tests.stdout) { return app.failure(suite.name, 1); }
+    if !artifacts.save(scoped(prefix, [110,97,116,105,118,101,45,114,101,115,117,108,116,46,106,115,111,110]), false, tests.stdout) { return app.failure(suite.name, 1); }
     let blank: Probe = Probe { name: [], steps: 0, duration_ms: 0, sha256: [] };
     iterate i over suite.probes carrying probes: [Probe; 6] = [blank; 6] {
         let name: [byte; up_to 32] = suite.probes[i];
@@ -95,7 +106,7 @@ fn execute(context: ApplicationContext, suite: Suite) -> (result: ApplicationExi
         let pad: [byte; 64] = [0; 64];
         let suffix: [byte; 5] = [46,106,115,111,110];
         let file: [byte; 64] = copy_span(copy_span(pad, 0, name, 0, name.len), name.len, suffix, 0, 5);
-        if !artifacts.save(file[0..name.len + 5], false, call.stdout) { return app.failure(name, 1); }
+        if !artifacts.save(scoped(prefix, file[0..name.len + 5]), false, call.stdout) { return app.failure(name, 1); }
         next probes = replace(probes, i, Probe { name: name, steps: observed.call.steps, duration_ms: call.duration_ms,
             sha256: ids.hex(sha256_pages(call.stdout)) });
     }
@@ -105,7 +116,7 @@ fn execute(context: ApplicationContext, suite: Suite) -> (result: ApplicationExi
     let receipt: Receipt = Receipt { schema_version: [109,110,99,115,46,109,111,100,101,108,115,46,101,120,101,99,117,116,105,111,110,47,49], suite: suite.name,
         started_ms: started, finished_ms: finished, duration_ms: tests.duration_ms,
         result_sha256: ids.hex(sha256_pages(tests.stdout)), probes: probes[0..suite.probes.len], refusal_sha256: refusal };
-    if !artifacts.save([101,120,101,99,117,116,105,111,110,46,106,115,111,110], true, structured_encode(receipt)) { return app.failure(suite.name, 1); }
+    if !artifacts.save(scoped(prefix, [101,120,101,99,117,116,105,111,110,46,106,115,111,110]), true, structured_encode(receipt)) { return app.failure(suite.name, 1); }
     return app.success(suite.name);
 }
 
@@ -137,8 +148,16 @@ fn main(context: ApplicationContext) -> (result: ApplicationExit)
 {
     if context.argv_count != 3 || fs_list_count() != 0 { return app.failure([101,120,112,101,99,116,101,100,32,101,120,101,99,117,116,111,114,44,32,108,105,98,114,97,114,105,101,115,44,32,115,117,105,116,101,32,97,110,100,32,101,109,112,116,121,32,111,117,116,112,117,116], 2); }
     let suites: [Suite; 6] = verify.catalog();
+    if verify.equal(context.argv[2], [97,108,108]) {
+        iterate j over suites carrying passed: u64 = 0 {
+            let status: ApplicationExit = execute(context, suites[j], suites[j].name);
+            if status.exit_code != 0 { return status; }
+            next passed = passed + 1;
+        }
+        return app.success(out.finish(out.put_u64(out.open(), passed)));
+    }
     iterate i over suites carrying checked: u64 = 0 {
-        if verify.equal(suites[i].name, context.argv[2]) { return execute(context, suites[i]); }
+        if verify.equal(suites[i].name, context.argv[2]) { return execute(context, suites[i], []); }
         next checked = checked + 1;
     }
     return app.failure([117,110,107,110,111,119,110,32,115,117,105,116,101], 2);

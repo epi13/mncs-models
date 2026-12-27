@@ -1,0 +1,33 @@
+mncs 0.19;
+module mncs.models.check_batch;
+
+use mncs.std.application.v1 as app;
+use mncs.models.execute as executor;
+use mncs.models.receipt as receipt;
+use mncs.models.verification as verify;
+
+// Reopen the batch from its evidence directory. A partial run, stale
+// execution record or substituted file must fail before publication.
+fn main(context: ApplicationContext) -> (result: ApplicationExit)
+    capability records
+    capability tree
+    effect structured_read authorized_by records
+    effect fs_list authorized_by tree
+    effect fs_read authorized_by tree
+    effect sha256_digest authorized_by records
+{
+    if context.argv_count != 0 { return app.failure([97,114,103,115], 2); }
+    let suites: [Suite; 6] = verify.catalog();
+    iterate i over suites carrying count: u64 = 0 {
+        let suite: Suite = suites[i];
+        let path: [byte; up_to 64] = executor.scoped(suite.name, [101,120,101,99,117,116,105,111,110,46,106,115,111,110]);
+        let run: Receipt = structured_project(path, [109,110,99,115,46,109,111,100,101,108,115,46,101,120,101,99,117,116,105,111,110,47,49], [123,125]);
+        if !verify.equal(run.suite, suite.name) || run.finished_ms < run.started_ms { return app.failure(suite.name, 1); }
+        if !receipt.bound(run, suite, suite.name) { return app.failure(suite.name, 1); }
+        let result_path: [byte; up_to 64] = executor.scoped(suite.name, [110,97,116,105,118,101,45,114,101,115,117,108,116,46,106,115,111,110]);
+        let report: Report = structured_project(result_path, [109,110,99,115,46,116,101,115,116,45,114,101,115,117,108,116,47,49], [123,125]);
+        if !verify.accepted(report, suite) { return app.failure(suite.name, 1); }
+        next count = count + 1;
+    }
+    return app.success([80,65,83,83,10]);
+}

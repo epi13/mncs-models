@@ -1,0 +1,11 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.models.check_batch",
+  "source": "check_batch.mncs",
+  "module": "mncs.models.check_batch",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": ["."],
+  "environment_keys": [],
+  "required_capabilities": ["records", "tree"]
+}
