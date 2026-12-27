@@ -172,10 +172,30 @@ receipts. Existing benchmark receipts and negative findings are unchanged.
 
 Run `python3 scripts/verify.py --output-root outputs/my-check` for all 91 tests.
 The controlled defective suites are separate and intentionally return assertion
-FAIL; they are not weakened green regression tests. Fresh development observations
-can be collected with `python3 scripts/first_guidance.py develop --output-root
-outputs/replayed-development`. Do not overwrite the published plan, models or raw
-results.
+FAIL; they are not weakened green regression tests. The native development application requires an empty
+output directory. Run these commands from the repository root on Linux.
+
+```sh
+bin="$PWD/../mncs-language/target/release/mncs"
+libs="$PWD/src:$PWD/experiments/first_guidance:$PWD/../mncs-test/native:$PWD/../mncs-language/library"
+mkdir -p outputs/replayed-development
+"$bin" run-app tests/development.json --library ../mncs-test/native \
+  --library ../mncs-stdlib/library --grant-time ticker \
+  --grant-process executor="$bin" --grant-structured records \
+  --grant-read-page protocol=experiments/first_guidance/protocol.json \
+  --grant-fs output=outputs/replayed-development --step-budget 60000000 \
+  -- "$bin" "$libs"
+```
+
+The application checks the three clean reference probes, freezes each
+`sNN.features.json` before running the corresponding three probes, and saves
+the raw Test reports. It updates failure history only after accepting a
+complete native result. The final `development.json` includes the reference
+traces, test identities, steps, elapsed milliseconds and raw report hashes.
+Feature projection now runs inside the application, so it produces no separate
+CLI call receipts. The older implementation manifest identifies the historical
+study source at commit `c97c331`. Keep the archived evidence intact and use
+a new empty directory after an interrupted run.
 
 For exact model/policy replay, invoke the recorded native command with its `.args.json`
 and a new `--result` path, for example `mncs call
