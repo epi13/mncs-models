@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMON = Path(subprocess.check_output(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=ROOT, text=True).strip())
@@ -52,8 +53,17 @@ def host_value(value):
             return {kind: {"value": value[kind]["value"]}}
     raise ValueError("Unsupported compiler transport value")
 
-def call(function, arguments=(), label=None):
-    label = label or function
+def native_plan(directory, *arguments):
+    stdlib = Path(os.environ.get("MNCS_STDLIB_DIR", FAMILY / "mncs-stdlib"))
+    command = [str(BIN), "run-app", str(ROOT / "tests/residual_plan.json"),
+               "--library", str(stdlib.resolve() / "library"), "--grant-structured", "records",
+               "--step-budget", "10000000", "--", *arguments]
+    result = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=180)
+    if result.returncode:
+        raise SystemExit(result.stderr or "Native residual verification failed")
+
+
+def call(function, arguments, label):
     argument_path = OUT / (label + ".args.json")
     result_path = OUT / (label + ".json")
     argument_path.write_text(json.dumps([host_value(value) for value in arguments], indent=2) + "\n")
@@ -72,42 +82,37 @@ def call(function, arguments=(), label=None):
     return data["call"]["returned"][0]
 
 (OUT / "stages.json").unlink(missing_ok=True)
-model = call("five")
-raw = call("raw_five")
-signal = call("signal_fixture")
-xs = call("inputs_fixture")
-call("validate_candidate", [raw], "validate_100")
-call("validate_candidate", [model], "validate_5")
-call("cold_infer", [raw, signal], "infer_100")
-call("cold_infer", [model, signal], "infer_5")
-call("four_calls", [model, xs])
-call("lexical_four", [model, xs])
-edited = call("revision_probe", [model])
-# Field selection is transport, not a learned decision or parameter edit.
-updated = dict(edited["record"]["fields"])["model"]
-call("validate_candidate", [updated], "revalidate_edit")
-graph = call("packed_graph")
-call("validate_graph", [graph])
-call("cold_graph", [graph])
-sensors = call("packed_sensors")
-call("full_sensor", [sensors])
-call("projected_sensor", [sensors])
-call("four_projected", [sensors])
-call("batched_sensor", [sensors])
-call("resolved_gate_probe")
-call("candidate_gate_probe")
-call("candidate_prediction_probe", [model])
-# Direct numerical interchange: identical code/artifact, two supplied weight sets.
+with tempfile.TemporaryDirectory() as work:
+    native_plan(work, "plan.json")
+    plan = json.loads((Path(work) / "plan.json").read_bytes())
+
+def resolve(reference):
+    label, *fields = reference.split(".")
+    value = results[label]
+    for field in fields:
+        value = dict(value["record"]["fields"])[field]
+    return value
+
+
+results = {}
+for stage in plan["stages"]:
+    arguments = [resolve(ref) for ref in stage["inputs"]]
+    results[stage["label"]] = call(stage["function"], arguments, stage["label"])
+
 integer = lambda n: {"integer": {"type": {"bits": 64, "signed": True}, "value": n}}
 sequence = lambda values: {"sequence": {"values": [integer(n) for n in values]}}
-for label, weights in [("authored_initial", [3, 1, 1, 1, -6]), ("authored_revision", [3, 1, 3, 1, -6])]:
+for trial in plan["trials"]:
+    label = trial["label"]
+    result_path = OUT / (label + ".json")
+    result_path.unlink(missing_ok=True)
     argument_path = OUT / (label + ".args.json")
-    argument_path.write_text(json.dumps([sequence(weights), sequence([2, 1, 2, 0])], indent=2) + "\n")
-    command = [str(BIN), "call", "src/models/trial.mncs", "--module", "mncs.models.trial", "--function", "score_authored", "--args", str(argument_path), *LIBRARIES, "--result", str(OUT / (label + ".json"))]
+    argument_path.write_text(json.dumps([sequence(trial["weights"]), sequence(plan["features"])], indent=2) + "\n")
+    command = [str(BIN), "call", "src/models/trial.mncs", "--module", "mncs.models.trial", "--function", plan["scorer"], "--args", str(argument_path), *LIBRARIES, "--result", str(result_path)]
     proc = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=180)
     if proc.returncode:
         raise SystemExit(proc.stderr + proc.stdout)
-    measurements[label] = {"arguments_sha256": digest(argument_path), "result_sha256": digest(OUT / (label + ".json")), "scope": "mechanical parameter interchange only, not a controlled LLM trial"}
+    measurements[label] = {"arguments_sha256": digest(argument_path), "result_sha256": digest(result_path), "scope": "mechanical parameter interchange only, not a controlled LLM trial"}
+native_plan(OUT)
 if sources() != initial or digest(BIN) != binary:
     raise SystemExit("Source or compiler changed during stage measurement")
 (OUT / "stages.json").write_text(json.dumps({"schema": "mncs.models.stage-measurements/1", "source_sha256": initial, "compiler_binary_sha256": binary, "measurements": measurements, "limitations": ["VM steps exclude CLI transport/compilation; wall time includes them", "Returned value data are preserved through tuple-to-map ABI conversion; each standalone call revalidates admission", "Reuse without revalidation occurs only inside the native lexical batch", "No operational savings or controlled LLM authoring efficiency measured"]}, indent=2) + "\n")

@@ -1,0 +1,115 @@
+mncs 0.19;
+module mncs.models.residual_plan;
+
+use mncs.std.application.v1 as app;
+use mncs.std.byte_writer.v1 as out;
+
+// Input references name an earlier return value or one of its record fields.
+record Stage { label: [byte; up_to 48], function: [byte; up_to 48], inputs: [[byte; up_to 64]; up_to 2] }
+record Trial { label: [byte; up_to 48], weights: [i64; 5] }
+record Plan {
+    schema_version: [byte; up_to 64], stages: [Stage; 23],
+    trials: [Trial; 2], features: [i64; 4], scorer: [byte; up_to 48]
+}
+
+fn plan() -> (result: Plan) {
+    let stages: [Stage; 23] = [
+        // five = five()
+        Stage { label: [102,105,118,101], function: [102,105,118,101], inputs: [] },
+        // raw_five = raw_five()
+        Stage { label: [114,97,119,95,102,105,118,101], function: [114,97,119,95,102,105,118,101], inputs: [] },
+        // signal_fixture = signal_fixture()
+        Stage { label: [115,105,103,110,97,108,95,102,105,120,116,117,114,101], function: [115,105,103,110,97,108,95,102,105,120,116,117,114,101], inputs: [] },
+        // inputs_fixture = inputs_fixture()
+        Stage { label: [105,110,112,117,116,115,95,102,105,120,116,117,114,101], function: [105,110,112,117,116,115,95,102,105,120,116,117,114,101], inputs: [] },
+        // validate_100 = validate_candidate(raw_five)
+        Stage { label: [118,97,108,105,100,97,116,101,95,49,48,48], function: [118,97,108,105,100,97,116,101,95,99,97,110,100,105,100,97,116,101], inputs: [[114,97,119,95,102,105,118,101]] },
+        // validate_5 = validate_candidate(five)
+        Stage { label: [118,97,108,105,100,97,116,101,95,53], function: [118,97,108,105,100,97,116,101,95,99,97,110,100,105,100,97,116,101], inputs: [[102,105,118,101]] },
+        // infer_100 = cold_infer(raw_five, signal_fixture)
+        Stage { label: [105,110,102,101,114,95,49,48,48], function: [99,111,108,100,95,105,110,102,101,114], inputs: [[114,97,119,95,102,105,118,101], [115,105,103,110,97,108,95,102,105,120,116,117,114,101]] },
+        // infer_5 = cold_infer(five, signal_fixture)
+        Stage { label: [105,110,102,101,114,95,53], function: [99,111,108,100,95,105,110,102,101,114], inputs: [[102,105,118,101], [115,105,103,110,97,108,95,102,105,120,116,117,114,101]] },
+        // four_calls = four_calls(five, inputs_fixture)
+        Stage { label: [102,111,117,114,95,99,97,108,108,115], function: [102,111,117,114,95,99,97,108,108,115], inputs: [[102,105,118,101], [105,110,112,117,116,115,95,102,105,120,116,117,114,101]] },
+        // lexical_four = lexical_four(five, inputs_fixture)
+        Stage { label: [108,101,120,105,99,97,108,95,102,111,117,114], function: [108,101,120,105,99,97,108,95,102,111,117,114], inputs: [[102,105,118,101], [105,110,112,117,116,115,95,102,105,120,116,117,114,101]] },
+        // revision_probe = revision_probe(five)
+        Stage { label: [114,101,118,105,115,105,111,110,95,112,114,111,98,101], function: [114,101,118,105,115,105,111,110,95,112,114,111,98,101], inputs: [[102,105,118,101]] },
+        // revalidate_edit = validate_candidate(revision_probe.model)
+        Stage { label: [114,101,118,97,108,105,100,97,116,101,95,101,100,105,116], function: [118,97,108,105,100,97,116,101,95,99,97,110,100,105,100,97,116,101], inputs: [[114,101,118,105,115,105,111,110,95,112,114,111,98,101,46,109,111,100,101,108]] },
+        // packed_graph = packed_graph()
+        Stage { label: [112,97,99,107,101,100,95,103,114,97,112,104], function: [112,97,99,107,101,100,95,103,114,97,112,104], inputs: [] },
+        // validate_graph = validate_graph(packed_graph)
+        Stage { label: [118,97,108,105,100,97,116,101,95,103,114,97,112,104], function: [118,97,108,105,100,97,116,101,95,103,114,97,112,104], inputs: [[112,97,99,107,101,100,95,103,114,97,112,104]] },
+        // cold_graph = cold_graph(packed_graph)
+        Stage { label: [99,111,108,100,95,103,114,97,112,104], function: [99,111,108,100,95,103,114,97,112,104], inputs: [[112,97,99,107,101,100,95,103,114,97,112,104]] },
+        // packed_sensors = packed_sensors()
+        Stage { label: [112,97,99,107,101,100,95,115,101,110,115,111,114,115], function: [112,97,99,107,101,100,95,115,101,110,115,111,114,115], inputs: [] },
+        // full_sensor = full_sensor(packed_sensors)
+        Stage { label: [102,117,108,108,95,115,101,110,115,111,114], function: [102,117,108,108,95,115,101,110,115,111,114], inputs: [[112,97,99,107,101,100,95,115,101,110,115,111,114,115]] },
+        // projected_sensor = projected_sensor(packed_sensors)
+        Stage { label: [112,114,111,106,101,99,116,101,100,95,115,101,110,115,111,114], function: [112,114,111,106,101,99,116,101,100,95,115,101,110,115,111,114], inputs: [[112,97,99,107,101,100,95,115,101,110,115,111,114,115]] },
+        // four_projected = four_projected(packed_sensors)
+        Stage { label: [102,111,117,114,95,112,114,111,106,101,99,116,101,100], function: [102,111,117,114,95,112,114,111,106,101,99,116,101,100], inputs: [[112,97,99,107,101,100,95,115,101,110,115,111,114,115]] },
+        // batched_sensor = batched_sensor(packed_sensors)
+        Stage { label: [98,97,116,99,104,101,100,95,115,101,110,115,111,114], function: [98,97,116,99,104,101,100,95,115,101,110,115,111,114], inputs: [[112,97,99,107,101,100,95,115,101,110,115,111,114,115]] },
+        // resolved_gate_probe = resolved_gate_probe()
+        Stage { label: [114,101,115,111,108,118,101,100,95,103,97,116,101,95,112,114,111,98,101], function: [114,101,115,111,108,118,101,100,95,103,97,116,101,95,112,114,111,98,101], inputs: [] },
+        // candidate_gate_probe = candidate_gate_probe()
+        Stage { label: [99,97,110,100,105,100,97,116,101,95,103,97,116,101,95,112,114,111,98,101], function: [99,97,110,100,105,100,97,116,101,95,103,97,116,101,95,112,114,111,98,101], inputs: [] },
+        // candidate_prediction_probe = candidate_prediction_probe(five)
+        Stage { label: [99,97,110,100,105,100,97,116,101,95,112,114,101,100,105,99,116,105,111,110,95,112,114,111,98,101], function: [99,97,110,100,105,100,97,116,101,95,112,114,101,100,105,99,116,105,111,110,95,112,114,111,98,101], inputs: [[102,105,118,101]] }
+    ];
+    let trials: [Trial; 2] = [
+        Trial { label: [97,117,116,104,111,114,101,100,95,105,110,105,116,105,97,108], weights: [3, 1, 1, 1, -6] },
+        Trial { label: [97,117,116,104,111,114,101,100,95,114,101,118,105,115,105,111,110], weights: [3, 1, 3, 1, -6] }
+    ];
+    return Plan { schema_version: [109,110,99,115,46,109,111,100,101,108,115,46,114,101,115,105,100,117,97,108,45,112,108,97,110,47,49],
+        stages: stages, trials: trials, features: [2, 1, 2, 0], scorer: [115,99,111,114,101,95,97,117,116,104,111,114,101,100] };
+}
+
+record Invocation { status: [byte; up_to 16], artifact_sha256: [byte; up_to 64] }
+record Report { namespace: [byte; up_to 128], function: [byte; up_to 64], status: [byte; up_to 16], call: Invocation }
+
+fn equal(a: [byte; up_to 128], b: [byte; up_to 128]) -> (result: bool) {
+    if a.len != b.len { return false; }
+    iterate i over a carrying same: bool = true { next same = same && a[i] == b[i]; }
+    return same;
+}
+
+fn artifact(label: [byte; up_to 48], namespace: [byte; up_to 128], function: [byte; up_to 48]) -> (result: [byte; up_to 64])
+    capability records
+    effect structured_read authorized_by records
+{
+    let path: ByteWriter = out.append(out.append(out.open(), label), [46,106,115,111,110]);
+    let report: Report = structured_project(out.finish(path), [109,110,99,115,46,97,112,112,108,105,99,97,116,105,111,110,45,99,97,108,108,47,49], [123,34,110,97,109,101,115,112,97,99,101,34,58,34,109,111,100,117,108,101,34,125]);
+    let returned: [byte; up_to 16] = [114,101,116,117,114,110,101,100];
+    if !equal(report.status, returned) || !equal(report.call.status, returned)
+        || !equal(report.namespace, namespace) || !equal(report.function, function) { return []; }
+    return report.call.artifact_sha256;
+}
+
+fn main(context: ApplicationContext) -> (result: ApplicationExit)
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+{
+    let p: Plan = plan();
+    if context.argv_count == 1 {
+        if structured_write(context.argv[0], p.schema_version, p) == 0 { return app.failure([99,97,110,110,111,116,32,119,114,105,116,101,32,115,116,97,103,101,32,112,108,97,110], 1); }
+        return app.success([]);
+    }
+    if context.argv_count != 0 { return app.failure([101,120,112,101,99,116,101,100,32,111,112,116,105,111,110,97,108,32,112,108,97,110,32,112,97,116,104], 2); }
+    let residual: [byte; up_to 128] = [109,110,99,115,46,109,111,100,101,108,115,46,114,101,115,105,100,117,97,108,95,116,101,115,116,115];
+    iterate i over p.stages carrying checked: u64 = 0 {
+        let stage: Stage = p.stages[i];
+        if artifact(stage.label, residual, stage.function).len != 64 { return app.failure(stage.label, 1); }
+        next checked = checked + 1;
+    }
+    let trial: [byte; up_to 128] = [109,110,99,115,46,109,111,100,101,108,115,46,116,114,105,97,108];
+    let initial: [byte; up_to 64] = artifact(p.trials[0].label, trial, p.scorer);
+    let revised: [byte; up_to 64] = artifact(p.trials[1].label, trial, p.scorer);
+    if initial.len != 64 || !equal(initial, revised) { return app.failure([105,110,118,97,108,105,100,32,111,114,32,109,105,115,109,97,116,99,104,101,100,32,116,114,105,97,108,32,97,114,116,105,102,97,99,116,115], 1); }
+    return app.success([118,101,114,105,102,105,101,100]);
+}

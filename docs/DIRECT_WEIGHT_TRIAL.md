@@ -30,7 +30,12 @@ controlled trial is made from those flags.
 
 ## Reproducible numerical interface
 
-Run `python3 scripts/measure_residual.py`. Its authoring argument files supply two
+Run `python3 scripts/measure_residual.py` with the sibling Stdlib checkout or
+set `MNCS_STDLIB_DIR`. The MNCS application in `tests/residual_plan.mncs`
+selects 23 stages and their input dependencies. It checks the module, function
+and return status of each call and requires both weight trials to use the same
+compiled artifact. Python transports typed arguments and records timing and
+file hashes. The native plan supplies two
 five-element weight arrays and the same four-element feature array to the native
 `score_authored` entrypoint. The native artifact is the same for both; only argument
 data differ. These are mechanical fixture weights, not an independent LLM trial.

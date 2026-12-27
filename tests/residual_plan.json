@@ -1,0 +1,11 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.models.residual_plan",
+  "source": "residual_plan.mncs",
+  "module": "mncs.models.residual_plan",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [],
+  "environment_keys": [],
+  "required_capabilities": ["records"]
+}
