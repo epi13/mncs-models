@@ -1,0 +1,196 @@
+mncs 0.19;
+module mncs.models.receipt;
+
+use mncs.std.application.v1 as app;
+use mncs.std.byte_writer.v1 as out;
+use mncs.std.decimal.v1 as decimal;
+use mncs.std.json_emit.v1 as json;
+use mncs.test.identity_pages as ids;
+use mncs.models.inventory as inventory;
+use mncs.models.execute as executor;
+use mncs.models.verification as verify;
+
+record PagedApplicationExit { stdout: [[byte; up_to 4096]; up_to 1024], stderr: [byte; up_to 1024], exit_code: i64 }
+record Owner {
+    run_id: [byte; up_to 128], summary: [[byte; up_to 4096]; up_to 1024],
+    execution: [[byte; up_to 4096]; up_to 1024]
+}
+record Header {
+    schema: [byte; up_to 64], suite: [byte; up_to 32], boundary: [byte; up_to 256],
+    result_sha256: [byte; up_to 64], native_run_id: [byte; up_to 128],
+    wall_scope: [byte; up_to 128], verification_started_at_unix_ms: u64,
+    suite_started_at_unix_ms: u64, suite_finished_at_unix_ms: u64,
+    chronology_scope: [byte; up_to 128], compiler_binary_sha256: [byte; up_to 1024],
+    observed_language_checkout: [byte; up_to 1024], observed_test_checkout: [byte; up_to 1024],
+    checkout_revision_note: [byte; up_to 128]
+}
+
+fn reject(message: [byte; up_to 1024]) -> (result: PagedApplicationExit) {
+    return PagedApplicationExit { stdout: [], stderr: message, exit_code: 1 };
+}
+
+// Keep decimal seconds exact, including milliseconds below 100.
+fn seconds(w: ByteWriter, ms: u64) -> (result: ByteWriter) {
+    let whole: ByteWriter = out.put(out.put_u64(w, ms / 1000), 46);
+    return out.put_u64(out.put_u64(out.put_u64(whole, (ms / 100) % 10), (ms / 10) % 10), ms % 10);
+}
+
+fn quoted(w: ByteWriter, value: [byte; up_to 64]) -> (result: ByteWriter) {
+    iterate i over value carrying text: ByteWriter = out.put(w, 34) {
+        let part: Writer = json.put_quoted_byte(json.open(), value[i]);
+        next text = out.append(text, part.buf[0..part.len]);
+    }
+    return out.put(text, 34);
+}
+
+record MapState { stream: Stream, pending: ByteWriter, count: u64 }
+
+fn entry(state: MapState, file: Item, sizes: bool) -> (result: MapState) {
+    if sizes {
+        if file.path.len < 4 { return state; }
+        if !verify.equal(file.path[0..4], [115,114,99,47]) { return state; }
+    }
+    let flush: bool = out.remaining(state.pending) < 512;
+    let pages: Stream = select(flush, ids.put(state.stream, out.finish(state.pending)), state.stream);
+    let start: ByteWriter = select(flush, out.open(), state.pending);
+    let prefix: ByteWriter = select(state.count == 0, start, out.put(start, 44));
+    let key: ByteWriter = out.put(quoted(prefix, file.path), 58);
+    let value: ByteWriter = select(sizes, out.put_u64(key, file.size), quoted(key, file.sha256));
+    return MapState { stream: pages, pending: value, count: state.count + 1 };
+}
+
+fn mapping(stream: Stream, files: [Item; up_to 1024], sizes: bool) -> (result: Stream) {
+    let initial: MapState = MapState { stream: stream, pending: out.put(out.open(), 123), count: 0 };
+    iterate i over files carrying state: MapState = initial {
+        next state = entry(state, files[i], sizes);
+    }
+    return ids.put(state.stream, out.finish(out.put(state.pending, 125)));
+}
+
+fn measurements(stream: Stream, run: Receipt) -> (result: Stream) {
+    iterate i over run.probes carrying pages: Stream = ids.put(stream, [44,34,109,101,97,115,117,114,101,109,101,110,116,115,34,58,123]) {
+        let p: Probe = run.probes[i];
+        let start: ByteWriter = select(i == 0, out.open(), out.put(out.open(), 44));
+        let key: ByteWriter = out.append(quoted(start, p.name), [58,123,34,115,104,97,50,53,54,34,58]);
+        let steps: ByteWriter = out.put_u64(out.append(quoted(key, p.sha256), [44,34,115,116,101,112,115,34,58]), p.steps);
+        let wall: ByteWriter = seconds(out.append(steps, [44,34,119,97,108,108,95,115,101,99,111,110,100,115,34,58]), p.duration_ms);
+        next pages = ids.put(pages, out.finish(out.append(wall, [44,34,115,99,111,112,101,34,58,34,99,111,109,112,108,101,116,101,32,110,97,116,105,118,101,32,105,110,118,111,99,97,116,105,111,110,32,105,110,99,108,117,100,105,110,103,32,102,105,120,116,117,114,101,32,99,111,110,115,116,114,117,99,116,105,111,110,59,32,119,97,108,108,32,105,110,99,108,117,100,101,115,32,67,76,73,32,99,111,109,112,105,108,97,116,105,111,110,47,99,97,99,104,101,47,116,114,97,110,115,112,111,114,116,34,125])));
+    }
+    if run.refusal_sha256.len != 0 {
+        let refusal: ByteWriter = quoted(out.append(out.open(), [44,34,99,111,109,112,97,99,116,95,118,105,101,119,95,117,112,100,97,116,101,34,58,123,34,115,104,97,50,53,54,34,58]), run.refusal_sha256);
+        return ids.put(pages, out.finish(out.append(refusal, [44,34,115,116,97,116,117,115,34,58,34,101,120,112,101,99,116,101,100,95,114,101,102,117,115,97,108,34,44,34,100,105,97,103,110,111,115,116,105,99,34,58,34,77,78,69,49,57,56,34,125,125])));
+    }
+    return ids.put(pages, [125]);
+}
+
+fn read_inventory(path: [byte; up_to 1024]) -> (result: inventory.Inventory)
+    capability records
+    effect structured_read authorized_by records
+{
+    let files: inventory.Inventory = structured_project(path, [109,110,99,115,46,109,111,100,101,108,115,46,105,110,118,101,110,116,111,114,121,47,49], [123,125]);
+    return files;
+}
+
+fn matches(name: [byte; up_to 1024], expected: [byte; up_to 64]) -> (result: bool)
+    capability tree
+    capability records
+    effect fs_list authorized_by tree
+    effect fs_read authorized_by tree
+    effect sha256_digest authorized_by records
+{
+    let count: u64 = fs_list_count();
+    if count > 1024 || expected.len != 64 { return false; }
+    let pad: [byte; 1024] = [0; 1024];
+    iterate i over pad[0..count] carrying checked: u64 = 0 {
+        let path: [byte; up_to 64] = fs_entry_name_at(i);
+        if verify.equal(path, name) {
+            let actual: [byte; up_to 64] = inventory.digest(i, fs_entry_size_at(i));
+            return verify.equal(actual, expected);
+        }
+        next checked = checked + 1;
+    }
+    return false;
+}
+
+fn bound(run: Receipt, suite: Suite) -> (result: bool)
+    capability tree
+    capability records
+    effect fs_list authorized_by tree
+    effect fs_read authorized_by tree
+    effect sha256_digest authorized_by records
+{
+    if run.probes.len != suite.probes.len { return false; }
+    if !matches([110,97,116,105,118,101,45,114,101,115,117,108,116,46,106,115,111,110], run.result_sha256) { return false; }
+    iterate i over run.probes carrying checked: u64 = 0 {
+        let probe: Probe = run.probes[i];
+        if !verify.equal(probe.name, suite.probes[i]) { return false; }
+        let filename: ByteWriter = out.append(out.append(out.open(), probe.name), [46,106,115,111,110]);
+        if !matches(out.finish(filename), probe.sha256) { return false; }
+        next checked = checked + 1;
+    }
+    if verify.equal(suite.name, [99,111,109,112,111,115,105,116,105,111,110]) {
+        return matches([99,111,109,112,97,99,116,45,118,105,101,119,45,114,101,102,117,115,97,108,46,106,115,111,110], run.refusal_sha256);
+    }
+    return run.refusal_sha256.len == 0;
+}
+
+fn main(context: ApplicationContext) -> (result: PagedApplicationExit)
+    capability records
+    capability tree
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect fs_list authorized_by tree
+    effect fs_read authorized_by tree
+    effect sha256_digest authorized_by records
+{
+    if context.argv_count != 6 { return reject([101,120,112,101,99,116,101,100,32,115,117,105,116,101,44,32,115,116,97,114,116,44,32,98,105,110,97,114,121,32,104,97,115,104,101,115,32,97,110,100,32,114,101,118,105,115,105,111,110,115]); }
+    let start: DecimalState = decimal.parse_u64(context.argv[1]);
+    if start.invalid || start.overflow || start.digits == 0 || context.argv[2].len != 64 || !verify.equal(context.argv[2], context.argv[3]) {
+        return reject([105,110,118,97,108,105,100,32,115,116,97,114,116,32,111,114,32,99,104,97,110,103,101,100,32,99,111,109,112,105,108,101,114]);
+    }
+    let before: inventory.Inventory = read_inventory([98,101,102,111,114,101,46,106,115,111,110]);
+    let after: inventory.Inventory = read_inventory([97,102,116,101,114,46,106,115,111,110]);
+    if before.files.len == 0 || before.files.len != after.files.len { return reject([115,111,117,114,99,101,32,99,111,117,110,116,32,99,104,97,110,103,101,100]); }
+    iterate i over before.files carrying stable: bool = true {
+        let a: Item = before.files[i];
+        let b: Item = after.files[i];
+        next stable = stable && a.size == b.size && verify.equal(a.path, b.path)
+            && a.sha256.len == 64 && verify.equal(a.sha256, b.sha256);
+    }
+    if !stable { return reject([115,111,117,114,99,101,32,99,104,97,110,103,101,100]); }
+    let run: Receipt = structured_project([101,120,101,99,117,116,105,111,110,46,106,115,111,110], [109,110,99,115,46,109,111,100,101,108,115,46,101,120,101,99,117,116,105,111,110,47,49], [123,125]);
+    let owner: Owner = structured_project([110,97,116,105,118,101,45,114,101,115,117,108,116,46,106,115,111,110], [109,110,99,115,46,116,101,115,116,45,114,101,115,117,108,116,47,49], [123,34,115,117,109,109,97,114,121,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,101,120,101,99,117,116,105,111,110,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,125]);
+    if !verify.equal(context.argv[0], run.suite) || start.value > run.started_ms || run.finished_ms < run.started_ms {
+        return reject([105,110,118,97,108,105,100,32,115,117,105,116,101,32,111,114,32,99,104,114,111,110,111,108,111,103,121]);
+    }
+    let catalog: [Suite; 6] = verify.catalog();
+    iterate i over catalog carrying valid: bool = false {
+        if verify.equal(catalog[i].name, run.suite) {
+            if !bound(run, catalog[i]) { return reject([114,97,119,32,101,118,105,100,101,110,99,101,32,109,105,115,109,97,116,99,104]); }
+        }
+        next valid = valid || verify.equal(catalog[i].name, run.suite);
+    }
+    if !valid { return reject([117,110,107,110,111,119,110,32,115,117,105,116,101]); }
+    let metadata: Header = Header {
+        schema: [109,110,99,115,46,109,111,100,101,108,115,46,118,101,114,105,102,105,99,97,116,105,111,110,45,101,118,105,100,101,110,99,101,47,49], suite: run.suite, boundary: [110,97,116,105,118,101,32,98,111,117,110,100,101,100,32,109,111,100,101,108,115,44,32,68,65,71,115,44,32,114,101,115,105,100,117,97,108,32,97,110,100,32,111,112,101,114,97,116,105,111,110,45,103,117,105,100,97,110,99,101,32,99,111,110,116,114,97,99,116,115,59,32,109,101,99,104,97,110,105,99,97,108,32,118,101,114,105,102,105,99,97,116,105,111,110,32,111,110,108,121,59,32,97,99,116,105,118,105,116,121,32,97,117,100,105,116,32,105,115,32,111,98,115,101,114,118,97,116,105,111,110,97,108,44,32,110,111,116,32,112,114,101,100,105,99,116,105,118,101,32,117,116,105,108,105,116,121,59,32,110,111,32,111,112,101,114,97,116,105,111,110,97,108,32,105,110,116,101,103,114,97,116,105,111,110,32,111,114,32,102,97,109,105,108,121,32,99,111,110,102,111,114,109,97,110,99,101,32,99,108,97,105,109],
+        result_sha256: run.result_sha256, native_run_id: owner.run_id, wall_scope: [99,111,109,112,105,108,97,116,105,111,110,32,97,110,100,32,115,117,105,116,101,44,32,110,111,116,32,105,110,102,101,114,101,110,99,101,45,111,110,108,121,32,108,97,116,101,110,99,121],
+        verification_started_at_unix_ms: start.value, suite_started_at_unix_ms: run.started_ms,
+        suite_finished_at_unix_ms: run.finished_ms, chronology_scope: [72,111,115,116,32,99,108,111,99,107,32,111,98,115,101,114,118,97,116,105,111,110,115,44,32,110,111,116,32,97,117,116,104,101,110,116,105,99,97,116,101,100,32,99,117,115,116,111,100,121,32,111,114,32,97,110,32,105,110,100,101,112,101,110,100,101,110,116,32,99,108,111,99,107,32,97,116,116,101,115,116,97,116,105,111,110],
+        compiler_binary_sha256: context.argv[2], observed_language_checkout: context.argv[4],
+        observed_test_checkout: context.argv[5], checkout_revision_note: [79,98,115,101,114,118,101,100,32,104,101,97,100,115,32,97,114,101,32,110,111,116,32,98,105,110,97,114,121,32,98,117,105,108,100,32,97,116,116,101,115,116,97,116,105,111,110,115,59,32,116,104,101,32,98,105,110,97,114,121,32,104,97,115,104,32,98,105,110,100,115,32,101,120,101,99,117,116,105,111,110,46]
+    };
+    let header: [[byte; up_to 4096]; up_to 1024] = structured_encode(metadata);
+    if header.len != 1 { return reject([105,110,118,97,108,105,100,32,109,101,116,97,100,97,116,97]); }
+    let first: [byte; up_to 4096] = header[0];
+    let stop: u64 = first.len - select(first[first.len - 1] == 10, 2, 1);
+    if first[stop] != 125 { return reject([105,110,118,97,108,105,100,32,104,101,97,100,101,114]); }
+    let base: Stream = ids.put(ids.empty(), first[0..stop]);
+    let summary: Stream = ids.append(ids.put(base, [44,34,115,117,109,109,97,114,121,34,58]), owner.summary);
+    let execution: Stream = ids.append(ids.put(summary, [44,34,101,120,101,99,117,116,105,111,110,34,58]), owner.execution);
+    let timed: Stream = ids.put(execution, out.finish(seconds(out.append(out.open(), [44,34,115,117,105,116,101,95,119,97,108,108,95,115,101,99,111,110,100,115,34,58]), run.duration_ms)));
+    let hashes: Stream = mapping(ids.put(timed, [44,34,115,111,117,114,99,101,95,115,104,97,50,53,54,34,58]), before.files, false);
+    let sizes: Stream = mapping(ids.put(hashes, [44,34,115,111,117,114,99,101,95,97,114,116,105,102,97,99,116,95,98,121,116,101,115,34,58]), before.files, true);
+    let finished: Stream = ids.put(measurements(sizes, run), [125,10]);
+    if !finished.complete { return reject([114,101,99,101,105,112,116,32,111,118,101,114,102,108,111,119]); }
+    return PagedApplicationExit { stdout: finished.parts[0..finished.count], stderr: [], exit_code: 0 };
+}

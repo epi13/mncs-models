@@ -265,8 +265,21 @@ Test reports against the selected identities and source paths, and admits
 step counts only from the requested module and function. It accepts up to 128
 tests per suite. The native executor runs each suite and its probes, checks
 the composition refusal for compiler error `MNE198`, and saves the raw
-reports with their hashes and timing in `execution.json`. Python packages
-the source and toolchain receipts for the replay workflow.
+reports with their hashes and timing in `execution.json`.
+
+For replay, `tests/receipt.mncs` compares the source inventories and compiler
+hashes collected before and after execution, verifies the stored reports
+against the execution hashes, and emits the existing
+`mncs.models.verification-evidence/1` receipt. The compiler's summary and
+execution objects pass through unchanged. Timings are expressed in seconds
+with millisecond resolution. The receipt records the observed toolchain
+revisions and does not attest how the compiler binary was built.
+
+The Python launcher supplies Git revisions, compiler hashes, and the initial
+timestamp. It stages each run in a separate directory and publishes
+`receipt.json` last, after the native checks succeed. Use the launcher for a
+source-bound replay receipt. The direct command below produces the execution
+report and raw artifacts alone.
 
 To run a single suite directly from the repository root on Linux, choose an
 empty output directory and one of `foundation`, `composition`, `residual`,

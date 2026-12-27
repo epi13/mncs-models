@@ -1,0 +1,11 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.models.receipt",
+  "source": "receipt.mncs",
+  "module": "mncs.models.receipt",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": ["."],
+  "environment_keys": [],
+  "required_capabilities": ["records", "tree"]
+}

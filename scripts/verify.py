@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verification transport and receipt packaging; all model/evaluation semantics are MNCS."""
+"""Launch native verification and publish only completed MNCS receipts."""
 import argparse
 import hashlib
 import json
@@ -24,7 +24,7 @@ LIBRARIES = os.pathsep.join(str(p.resolve()) for p in (
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
-def inventory(root):
+def inventory_bytes(root):
     """Run the same native inventory against a single explicitly granted tree."""
     with tempfile.TemporaryDirectory() as work:
         command = [str(BIN), "run-app", str(ROOT / "tests/inventory.json"),
@@ -32,11 +32,15 @@ def inventory(root):
                    "--grant-fs", f"tree={root.resolve()}", "--grant-structured", "records",
                    "--step-budget", "120000000", "--", "inventory.json"]
         subprocess.run(command, cwd=work, stdout=subprocess.PIPE, check=True, timeout=600)
-        return json.loads((Path(work) / "inventory.json").read_bytes())["files"]
+        return (Path(work) / "inventory.json").read_bytes()
+
+
+def inventory(root):
+    return json.loads(inventory_bytes(root))["files"]
 
 
 def sources():
-    return {str(Path(item["path"])): item["sha256"] for item in inventory(ROOT)}
+    return {item["path"]: item["sha256"] for item in inventory(ROOT)}
 
 
 def revision(path):
@@ -49,7 +53,7 @@ def verification(suite):
     return subprocess.check_output(command, cwd=ROOT, text=True, timeout=180).split()
 
 
-def execute(suite, out):
+def execute(suite, out, before, binary_hash, started):
     with tempfile.TemporaryDirectory(dir=out) as work:
         command = [str(BIN), "run-app", "tests/execute.json", "--library", str(TEST / "native"),
                    "--library", str(STDLIB / "library"), "--grant-time", "ticker",
@@ -57,10 +61,22 @@ def execute(suite, out):
                    "--grant-fs", f"output={work}", "--step-budget", "60000000",
                    "--", str(BIN), LIBRARIES, suite]
         subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, check=True, timeout=1500)
-        execution = json.loads((Path(work) / "execution.json").read_bytes())
-        for artifact in Path(work).iterdir():
-            artifact.replace(out / artifact.name)
-        return execution
+        stage = Path(work)
+        (stage / "before.json").write_bytes(before)
+        (stage / "after.json").write_bytes(inventory_bytes(ROOT))
+        command = [str(BIN), "run-app", str(ROOT / "tests/receipt.json"),
+                   "--library", str((TEST / "native").resolve()), "--library", str(STDLIB / "library"),
+                   "--grant-structured", "records", "--grant-fs", f"tree={stage}",
+                   "--step-budget", "60000000", "--", suite, str(started), binary_hash,
+                   digest(BIN), revision(LANG), revision(TEST)]
+        receipt = subprocess.check_output(command, cwd=stage, timeout=600)
+        total = json.loads(receipt)["summary"]["total"]
+        (stage / "receipt.json").write_bytes(receipt)
+        for artifact in stage.iterdir():
+            if artifact.name not in {"before.json", "after.json", "receipt.json"}:
+                artifact.replace(out / artifact.name)
+        (stage / "receipt.json").replace(out / "receipt.json")
+        return total
 
 
 # Match the native Test tool's shared, toolchain-scoped cache convention.
@@ -73,9 +89,7 @@ def main():
     parser.add_argument("--output-root", default="outputs", help="Separate evidence directory; preserve previous receipts")
     parser.add_argument("--suite", default="all")
     args = parser.parse_args()
-    files = inventory(ROOT)
-    source_hashes = {str(Path(item["path"])): item["sha256"] for item in files}
-    sizes = {str(Path(item["path"])): item["size"] for item in files if item["path"].startswith("src/")}
+    before = inventory_bytes(ROOT)
     binary_hash = digest(BIN)
     verification_started_at_unix_ms = time.time_ns() // 1000000
     for suite in verification(args.suite):
@@ -87,38 +101,8 @@ def main():
         receipt_path.unlink(missing_ok=True)
         result.unlink(missing_ok=True)
         (out / "execution.json").unlink(missing_ok=True)
-        execution = execute(suite, out)
-        data = json.loads(result.read_bytes())
-        measurements = {}
-        for probe in execution["probes"]:
-            measurements[probe["name"]] = {
-                "sha256": probe["sha256"], "steps": probe["steps"],
-                "wall_seconds": probe["duration_ms"] / 1000,
-                "scope": "complete native invocation including fixture construction; wall includes CLI compilation/cache/transport",
-            }
-        if execution["refusal_sha256"]:
-            measurements["compact_view_update"] = {"sha256": execution["refusal_sha256"],
-                                                   "status": "expected_refusal", "diagnostic": "MNE198"}
-        if sources() != source_hashes or digest(BIN) != binary_hash:
-            raise SystemExit("Source or compiler changed during verification")
-        receipt = {
-            "schema": "mncs.models.verification-evidence/1", "suite": suite,
-            "boundary": "native bounded models, DAGs, residual and operation-guidance contracts; mechanical verification only; activity audit is observational, not predictive utility; no operational integration or family conformance claim",
-            "result_sha256": execution["result_sha256"], "native_run_id": data["run_id"],
-            "summary": data["summary"], "execution": data["execution"],
-            "suite_wall_seconds": execution["duration_ms"] / 1000, "wall_scope": "compilation and suite, not inference-only latency",
-            "verification_started_at_unix_ms": verification_started_at_unix_ms,
-            "suite_started_at_unix_ms": execution["started_ms"],
-            "suite_finished_at_unix_ms": execution["finished_ms"],
-            "chronology_scope": "Host clock observations, not authenticated custody or an independent clock attestation",
-            "source_sha256": source_hashes, "compiler_binary_sha256": binary_hash,
-            "observed_language_checkout": revision(LANG), "observed_test_checkout": revision(TEST),
-            "checkout_revision_note": "Observed heads are not binary build attestations; the binary hash binds execution.",
-            "measurements": measurements,
-            "source_artifact_bytes": sizes,
-        }
-        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
-        print(f"Verified {data['summary']['total']} native {suite} tests; receipt: {receipt_path}")
+        total = execute(suite, out, before, binary_hash, verification_started_at_unix_ms)
+        print(f"Verified {total} native {suite} tests; receipt: {receipt_path}")
 
 
 if __name__ == "__main__":
