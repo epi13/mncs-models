@@ -1,0 +1,89 @@
+mncs 0.19;
+module mncs.models.inventory;
+
+use mncs.std.application.v1 as app;
+use mncs.std.byte_writer.v1 as out;
+use mncs.test.identity_pages as ids;
+
+record Item { path: [byte; up_to 64], size: u64, sha256: [byte; up_to 64] }
+record Inventory { schema_version: [byte; up_to 64], files: [Item; up_to 1024] }
+
+record Cursor { indices: [u64; 1024], count: u64 }
+
+fn source(name: [byte; up_to 64]) -> (result: bool) {
+    if name.len < 5 { return false; }
+    let tail: u64 = name.len - 5;
+    return name[tail] == 46 && name[tail + 1] == 109 && name[tail + 2] == 110
+        && name[tail + 3] == 99 && name[tail + 4] == 115;
+}
+
+fn digest(index: u64, size: u64) -> (result: [byte; up_to 64])
+    capability tree
+    capability records
+    effect fs_read authorized_by tree
+    effect sha256_digest authorized_by records
+{
+    if size > 4194304 { return []; }
+    let zero: [byte; 4096] = [0; 4096];
+    let blank: [byte; up_to 4096] = [];
+    let count: u64 = (size + 4095) / 4096;
+    let blocks: [byte; 64] = [0; 64];
+    let slots: [byte; up_to 4096] = zero[0..count];
+    iterate i over slots carrying pages: [[byte; up_to 4096]; 1024] = [blank; 1024] {
+        let remaining: u64 = size - i * 4096;
+        let n: u64 = select(remaining < 4096, remaining, 4096);
+        iterate j over blocks[0..(n + 63) / 64] carrying page: [byte; 4096] = zero {
+            let offset: u64 = j * 64;
+            let length: u64 = n - offset;
+            let wanted: u64 = select(length < 64, length, 64);
+            let part: [byte; up_to 64] = fs_read_bytes_at(index, i * 4096 + offset, wanted);
+            if part.len != wanted { return []; }
+            next page = copy_span(page, offset, part, 0, wanted);
+        }
+        next pages = replace(pages, i, page[0..n]);
+    }
+    let extra: [byte; up_to 64] = fs_read_bytes_at(index, size, 1);
+    if extra.len != 0 { return []; }
+    return ids.hex(sha256_pages(pages[0..count]));
+}
+
+fn main(context: ApplicationContext) -> (result: ApplicationExit)
+    capability tree
+    capability records
+    effect fs_list authorized_by tree
+    effect fs_read authorized_by tree
+    effect sha256_digest authorized_by records
+    effect structured_write authorized_by records
+{
+    let refused: ApplicationExit = app.failure([105,110,99,111,109,112,108,101,116,101,32,77,78,67,83,32,115,111,117,114,99,101,32,105,110,118,101,110,116,111,114,121], 1);
+    if context.argv_count != 1 { return refused; }
+    // Compare the unabridged suffix walk against the bounded reader's snapshot.
+    let suffix: [byte; up_to 64] = [46,109,110,99,115];
+    let names: [[byte; up_to 4096]; up_to 4096] = fs_list_files(4096, suffix);
+    let count: u64 = fs_list_count();
+    if count > 1024 || names.len > 1024 || names.len == 0 { return refused; }
+    let pad: [byte; 1024] = [0; 1024];
+    iterate i over pad[0..count] carrying cursor: Cursor = Cursor { indices: [0; 1024], count: 0 } {
+        let name: [byte; up_to 64] = fs_entry_name_at(i);
+        let kind: u64 = fs_entry_kind_at(i);
+        if source(name) && kind == 2 { return refused; }
+        let take: bool = source(name) && kind == 0;
+        next cursor = select(take, Cursor { indices: replace(cursor.indices, cursor.count, i), count: cursor.count + 1 }, cursor);
+    }
+    if cursor.count != names.len { return refused; }
+    let blank: Item = Item { path: [], size: 0, sha256: [] };
+    iterate i over pad[0..cursor.count] carrying files: [Item; 1024] = [blank; 1024] {
+        let index: u64 = cursor.indices[i];
+        let path: [byte; up_to 64] = fs_entry_name_at(index);
+        if path.len != names[i].len { return refused; }
+        iterate j over path carrying same: bool = true { next same = same && path[j] == names[i][j]; }
+        if !same { return refused; }
+        let size: u64 = fs_entry_size_at(index);
+        let hash: [byte; up_to 64] = digest(index, size);
+        if hash.len != 64 { return refused; }
+        next files = replace(files, i, Item { path: path, size: size, sha256: hash });
+    }
+    let report: Inventory = Inventory { schema_version: [109,110,99,115,46,109,111,100,101,108,115,46,105,110,118,101,110,116,111,114,121,47,49], files: files[0..cursor.count] };
+    if structured_write(context.argv[0], report.schema_version, report) == 0 { return refused; }
+    return app.success(out.finish(out.put_u64(out.open(), cursor.count)));
+}

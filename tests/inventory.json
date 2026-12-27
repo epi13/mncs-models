@@ -1,0 +1,11 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.models.inventory",
+  "source": "inventory.mncs",
+  "module": "mncs.models.inventory",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [],
+  "environment_keys": [],
+  "required_capabilities": ["records", "tree"]
+}

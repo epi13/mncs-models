@@ -292,6 +292,27 @@ numerical contracts, the synthetic proving ground and source-bound execution
 receipts under `outputs/foundation/`. The broader graph architecture described
 below remains a development direction, not an implemented capability claim.
 
+### Source inventory
+
+Verification, measurement and replay use `tests/inventory.mncs` for source
+paths, byte counts and SHA-256 hashes. Run it directly from the checkout to
+inspect the inventory.
+
+```sh
+../mncs-language/target/release/mncs run-app tests/inventory.json \
+  --library ../mncs-test/native --library ../mncs-stdlib/library \
+  --grant-fs tree=. --grant-structured records --step-budget 120000000 \
+  -- source-inventory.json
+```
+
+The application compares the recursive list of regular `.mncs` files with
+the indexed reader's paths. It rejects an empty inventory, an indexed source
+symlink, a missing path, a short read or a file over 4 MiB. The reader supports
+up to 1,024 indexed entries per tree including unrelated files and relative
+paths up to 64 bytes. Use a clean linked worktree and keep large output trees
+outside it. Run writers sequentially while collecting evidence. Each inventory
+is an observation of the filesystem and cannot guarantee an atomic snapshot.
+
 ## Definition of a healthy foundation
 
 The project is progressing in the intended direction when:

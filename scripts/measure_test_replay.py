@@ -8,33 +8,17 @@ eligibility replay, not a sealed author/reviewer trial or a telemetry collector.
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import time
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
-COMMON = Path(subprocess.check_output(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=ROOT, text=True).strip())
-FAMILY = COMMON.parent.parent
-LANG = Path(os.environ.get("MNCS_LANGUAGE_DIR", FAMILY / "mncs-language"))
-TEST = Path(os.environ.get("MNCS_TEST_DIR", FAMILY / "mncs-test"))
-BIN = Path(os.environ.get("MNCS_BIN", LANG / "target/debug/mncs"))
-OUT = ROOT / "outputs/decision-trial"
-STDLIB = Path(os.environ.get("MNCS_STDLIB_DIR", FAMILY / "mncs-stdlib")).resolve()
-os.environ.setdefault("MNCS_NATIVE_APPLICATION_CACHE_DIR", str(COMMON / "mncs-native-application-cache" / hashlib.sha256(str(BIN.resolve()).encode()).hexdigest()[:16]))
-
-
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def sources():
-    return {str(p.relative_to(ROOT)): digest(p) for p in sorted(ROOT.rglob("*.mncs")) if p.is_file()}
+from verify import BIN, FAMILY, LANG, ROOT, STDLIB, TEST, digest, inventory, sources
 
 
 def dependencies():
-    return {str(p.relative_to(FAMILY)): digest(p) for base in [TEST / "native", LANG / "library"] for p in sorted(base.rglob("*.mncs")) if p.is_file()}
+    return {str((base / item["path"]).relative_to(FAMILY)): item["sha256"]
+            for base in (TEST / "native", LANG / "library") for item in inventory(base)}
 
 
 def write(name, value):

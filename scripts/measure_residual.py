@@ -3,30 +3,17 @@
 
 No model arithmetic, feature labeling, scoring, fitting, or policy lives here.
 """
-import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import time
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
-COMMON = Path(subprocess.check_output(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=ROOT, text=True).strip())
-FAMILY = COMMON.parent.parent
-LANG = Path(os.environ.get("MNCS_LANGUAGE_DIR", FAMILY / "mncs-language"))
-TEST = Path(os.environ.get("MNCS_TEST_DIR", FAMILY / "mncs-test"))
-BIN = Path(os.environ.get("MNCS_BIN", LANG / "target/debug/mncs"))
+from verify import BIN, LANG, ROOT, STDLIB, TEST, digest, sources
+
 OUT = ROOT / "outputs/residual"
 OUT.mkdir(parents=True, exist_ok=True)
-os.environ.setdefault("MNCS_NATIVE_APPLICATION_CACHE_DIR", str(COMMON / "mncs-native-application-cache" / hashlib.sha256(str(BIN.resolve()).encode()).hexdigest()[:16]))
 LIBRARIES = ["--library", "src", "--library", "tests/fixtures", "--library", str(TEST / "native"), "--library", str(LANG / "library")]
-
-def digest(p):
-    return hashlib.sha256(p.read_bytes()).hexdigest()
-
-def sources():
-    return {str(p.relative_to(ROOT)): digest(p) for p in sorted(ROOT.rglob("*.mncs")) if p.is_file()}
 
 initial = sources()
 binary = digest(BIN)
@@ -54,9 +41,8 @@ def host_value(value):
     raise ValueError("Unsupported compiler transport value")
 
 def native_plan(directory, *arguments):
-    stdlib = Path(os.environ.get("MNCS_STDLIB_DIR", FAMILY / "mncs-stdlib"))
     command = [str(BIN), "run-app", str(ROOT / "tests/residual_plan.json"),
-               "--library", str(stdlib.resolve() / "library"), "--grant-structured", "records",
+               "--library", str(STDLIB / "library"), "--grant-structured", "records",
                "--step-budget", "10000000", "--", *arguments]
     result = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=180)
     if result.returncode:
