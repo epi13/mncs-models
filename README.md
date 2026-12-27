@@ -258,7 +258,13 @@ explicit numerical parameters, validation, inference, immutable parameter edits,
 and provenance-preserving complementary-view predictions. It supports up to 100
 parameters without an external inference runtime.
 
-Run `python3 scripts/verify.py` with sibling MNCS Language and Test checkouts.
+Run `python3 scripts/verify.py` with sibling MNCS Language, Test and Stdlib checkouts.
+Set `MNCS_STDLIB_DIR` to use another Stdlib checkout. The native application
+in `tests/verification.mncs` selects suites and probes, checks complete passing
+Test reports against the selected identities and source paths, and admits
+step counts only from the requested module and function. It accepts up to 128
+tests per suite. Python launches commands, measures elapsed time, checks the
+compiler refusal diagnostic and packages receipts.
 See [the native foundation](docs/NATIVE_FOUNDATION.md) for authoring instructions,
 numerical contracts, the synthetic proving ground and source-bound execution
 receipts under `outputs/foundation/`. The broader graph architecture described
