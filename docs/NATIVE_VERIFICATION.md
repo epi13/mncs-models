@@ -51,9 +51,12 @@ result is hashed. The two weight calls must share a scorer artifact.
 The manifest records VM steps and process duration in milliseconds.
 Each input comes from the published `outputs/residual/*.args.json`
 fixtures at the tested revision. These preserve the original numerical
-inputs when a producer changes. They do not regenerate downstream
-arguments from a revised producer. Requalify the fixtures before using
-these measurements to describe a new graph.
+inputs when a producer changes. For current upstream values, run the same
+command with a different empty output directory and append `live` after
+`"$libraries"`. The dependent calls construct their inputs in MNCS, including
+the revised model for revalidation. Their VM steps include producer work.
+Use the frozen mode to isolate consumer costs. The two weight trials use
+the same published numerical inputs in either mode.
 
 ## Replay
 

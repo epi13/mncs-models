@@ -121,3 +121,21 @@ fn four_projected(a: Assembly) -> (result: [Run; 4]) { let o: Observation = exam
 fn resolved_gate_probe() -> (result: ResidualGate) { return gate_residual(spec(), boundary(true), features()); }
 fn candidate_gate_probe() -> (result: ResidualGate) { return gate_residual(spec(), boundary(false), features()); }
 fn candidate_prediction_probe(m: Model) -> (result: ResidualDecision) { return decide_residual(spec(), boundary(false), features(), m); }
+
+// End-to-end measurements evaluate each producer in the same native call.
+// Isolated costs still use the versioned arguments from the original study.
+fn live_validate_100() -> (result: bool) { return validate_candidate(raw_five()); }
+fn live_validate_5() -> (result: bool) { return validate_candidate(five()); }
+fn live_infer_100() -> (result: Inference) { return cold_infer(raw_five(), signal_fixture()); }
+fn live_infer_5() -> (result: Inference) { return cold_infer(five(), signal_fixture()); }
+fn live_four_calls() -> (result: [Inference; 4]) { return four_calls(five(), inputs_fixture()); }
+fn live_lexical_four() -> (result: InferenceBatch) { return lexical_four(five(), inputs_fixture()); }
+fn live_revision_probe() -> (result: Edit) { return revision_probe(five()); }
+fn live_revalidate_edit() -> (result: bool) { return validate_candidate(revision_probe(five()).model); }
+fn live_validate_graph() -> (result: bool) { return validate_graph(packed_graph()); }
+fn live_cold_graph() -> (result: Run) { return cold_graph(packed_graph()); }
+fn live_full_sensor() -> (result: Run) { return full_sensor(packed_sensors()); }
+fn live_projected_sensor() -> (result: Run) { return projected_sensor(packed_sensors()); }
+fn live_four_projected() -> (result: [Run; 4]) { return four_projected(packed_sensors()); }
+fn live_batched_sensor() -> (result: RunBatch) { return batched_sensor(packed_sensors()); }
+fn live_candidate_prediction_probe() -> (result: ResidualDecision) { return candidate_prediction_probe(five()); }

@@ -97,3 +97,5 @@ jobs:
           compiler="$GITHUB_WORKSPACE/bootstrap/target/release/mncs"
           mkdir "$RUNNER_TEMP/stages"
           bin/mncs-models measure --grant-process "executor=$compiler" --grant-fs "output=$RUNNER_TEMP/stages" -- "$compiler" "$PWD/src:$PWD/tests/fixtures:$MNCS_TEST_ROOT/native:$GITHUB_WORKSPACE/mncs-language/library"
+          mkdir "$RUNNER_TEMP/live"
+          bin/mncs-models measure --grant-process "executor=$compiler" --grant-fs "output=$RUNNER_TEMP/live" -- "$compiler" "$PWD/src:$PWD/tests/fixtures:$MNCS_TEST_ROOT/native:$GITHUB_WORKSPACE/mncs-language/library" live
