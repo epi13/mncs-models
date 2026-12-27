@@ -32,6 +32,78 @@ The batch checker requires the complete set of suite-prefixed files.
 
 The batch provides mechanical test evidence. Its local hashes detect
 changes relative to the execution records. They do not authenticate the
-producer or bind a compiler and source snapshot. Keep the existing receipt
-workflow for source-bound studies and the separate residual and replay
-measurement procedures until their orchestration has been migrated.
+producer or bind a compiler and source snapshot. Use the following
+procedures for additional provenance. Keep all evidence outside the source
+tree. The GitHub job builds the compiler from the last pinned Language
+workspace before archival. All Models entry points execute MNCS.
+
+## Measurement
+
+From the Models root with the variables above, run the frozen-input study.
+
+```sh
+stages=$(mktemp -d)
+bin/mncs-models measure --grant-process "executor=$compiler" --grant-fs "output=$stages" -- "$compiler" "$libraries"
+```
+
+This records 23 individual stage calls and two weight trials. Each raw
+result is hashed. The two weight calls must share a scorer artifact.
+The manifest records VM steps and process duration in milliseconds.
+Each input comes from the published `outputs/residual/*.args.json`
+fixtures at the tested revision. These preserve the original numerical
+inputs when a producer changes. They do not regenerate downstream
+arguments from a revised producer. Requalify the fixtures before using
+these measurements to describe a new graph.
+
+## Replay
+
+Use a clean checkout and a trusted compiler. Start with the completed
+batch above. From its evidence directory, bind the source inventories
+and prepare the decision before executing any later batch.
+
+```sh
+cd "$evidence"
+"$models/bin/mncs-models" inventory --grant-fs "tree=$models" -- sources.json
+"$models/bin/mncs-models" inventory --grant-fs "tree=$MNCS_TEST_ROOT/native" -- test.json
+"$models/bin/mncs-models" inventory --grant-fs "tree=$FAMILY/mncs-language/library" -- language.json
+"$models/bin/mncs-models" replay prepare "$(sha256sum "$compiler" | cut -d' ' -f1)"
+```
+
+Return to the Models root. Run and check a second batch in a fresh empty
+directory. Recreate the three inventories there with the commands above.
+Copy only the original plan into the new directory. Run from that directory.
+
+```sh
+cp "$evidence/plan.json" .
+"$models/bin/mncs-models" replay evaluate "$(sha256sum "$compiler" | cut -d' ' -f1)"
+```
+
+Here `evidence` still refers to the first directory. The evaluator compares
+snapshot identities and the recomputed baseline, requires later execution
+times, and checks abstention and all four choices. A deliberately incomplete
+alternative set must be refused. Preserve both directories together.
+The study uses local timestamps and compiler digests supplied by the caller.
+It does not attest custody, measure productivity, or train a model.
+
+## Single-suite receipts
+
+For the original verification-evidence/1 schema, collect an inventory
+outside the execution directory before running a single suite. Record
+the compiler digest and start time before execution. The following
+example uses a new directory and publishes the receipt only on success.
+
+```sh
+set -eu
+cd "$models"
+before=$(mktemp -d)
+single=$(mktemp -d)
+(cd "$before" && "$models/bin/mncs-models" inventory --grant-fs "tree=$models" -- before.json)
+digest=$(sha256sum "$compiler" | cut -d' ' -f1)
+started=$(date +%s%3N)
+bin/mncs-models run --grant-process "executor=$compiler" --grant-fs "output=$single" -- "$compiler" "$libraries" composition
+cd "$single"
+cp "$before/before.json" .
+"$models/bin/mncs-models" inventory --grant-fs "tree=$models" -- after.json
+"$models/bin/mncs-models" receipt composition "$started" "$digest" "$(sha256sum "$compiler" | cut -d' ' -f1)" "$(git -C "$FAMILY/mncs-language" rev-parse HEAD)" "$(git -C "$MNCS_TEST_ROOT" rev-parse HEAD)" > receipt.tmp
+mv receipt.tmp receipt.json
+```

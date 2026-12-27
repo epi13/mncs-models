@@ -11,13 +11,9 @@ not the whole graph charter. MNEL is historical, not an authority here.
 
 ## Run and author
 
-From this repository run `python3 scripts/verify.py`. It uses the sibling
-`mncs-language/target/debug/mncs`, `mncs-test/native`, and language library.
-Set `MNCS_BIN`, `MNCS_LANGUAGE_DIR`, or `MNCS_TEST_DIR` for other admitted
-installations. No automatic compiler build, package installation, ML runtime,
-external service, or network inference is required. The Python file only invokes
-mncs-test, checks its verdict, and hashes evidence; every model operation and
-experimental evaluation executes in MNCS.
+Follow [native verification](NATIVE_VERIFICATION.md) with the selector
+`foundation`. The installed compiler, Test, Stdlib and Language libraries
+are sufficient for local execution.
 
 Import `mncs.models.micro` from library root `src`. Construct a `Topology`,
 `Parameters`, and `Model` record, then call `model_valid` and `infer`.

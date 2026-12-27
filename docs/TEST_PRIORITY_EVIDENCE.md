@@ -132,7 +132,7 @@ Environment, Store, Control, Test, Doctor or Forge implementation is changed.
 
 All original 71 native tests and old receipts remain in place. Fifteen additional
 mechanical native tests cover the replay boundary. New receipts use
-`verify.py --output-root` so an experiment does not overwrite historical evidence.
+a fresh evidence directory so an experiment does not overwrite historical evidence.
 The campaign output README records the complete replay results and costs. This
 campaign establishes an eligibility finding and a reusable native comparison;
 it does not demonstrate learned utility, controlled LLM authorship, or productivity
@@ -140,21 +140,9 @@ savings.
 
 ## Repeating the four-suite replay
 
-Use a fresh output directory and sibling Language, Test and Stdlib checkouts.
-Set `MNCS_STDLIB_DIR` to select another Stdlib checkout.
-
-```bash
-python3 scripts/verify.py --output-root outputs/new-study/baseline
-python3 scripts/measure_test_replay.py --prepare --output-root outputs/new-study
-python3 scripts/verify.py --output-root outputs/new-study/verification
-python3 scripts/measure_test_replay.py --evaluate --output-root outputs/new-study
-```
-
-The application in `tests/replay_evidence.mncs` selects the four operations,
-checks complete native assertion reports, adds the reported VM steps, and
-constructs the pre-decision problem and later outcome rows. A genuine assertion
-failure is eligible. A timeout, missing test or fallback execution invalidates
-the observation. Each suite is bounded to 128 tests. Python checks file hashes,
-transports the native values, and packages the receipts. For older baseline
-receipts without a finish time, the reader uses the time it observed the
-snapshot. Verification receipts require recorded start and finish times.
+Follow the [native replay procedure](NATIVE_VERIFICATION.md#replay).
+The original study above used the archived launcher. The native procedure
+writes its own versioned plan and evaluation. It checks each assertion
+report and its execution digest. The batch used in CI requires all tests
+to pass. The replay evaluator can also classify evidence with assertion
+failures, provided the four reports are complete and have execution records.

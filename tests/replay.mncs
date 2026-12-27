@@ -1,0 +1,125 @@
+mncs 0.19;
+module mncs.models.replay;
+
+use mncs.std.application.v1 as app;
+use mncs.models.replay_evidence as evidence;
+use mncs.models.execute as executor;
+use mncs.models.verification as verify;
+use mncs.models.receipt as receipt;
+use mncs.models.inventory as inventory;
+use mncs.models.guidance;
+use mncs.models.trial;
+use mncs.models.demand;
+use mncs.models.residual;
+use mncs.test.identity_pages as ids;
+
+record Sample { steps: u64, failed: bool, at: u64, digest: [byte; up_to 64] }
+record Frozen {
+    schema_version: [byte; up_to 64], decision_at: u64, prior: [Sample; 4],
+    compiler_sha256: [byte; up_to 64], source_sha256: [byte; up_to 64],
+    test_sha256: [byte; up_to 64], language_sha256: [byte; up_to 64], baseline: Guidance
+}
+record Evaluation {
+    schema_version: [byte; up_to 64], plan_sha256: [byte; up_to 64],
+    observations: [Sample; 4], alternatives: [TestReplayEvaluation; 5],
+    missing_alternatives: TestReplayEvaluation, model_invocations: u64
+}
+
+fn problem(prior: [Sample; 4], at: u64) -> (result: GuidanceProblem) {
+    let b: GuidanceBoundary = GuidanceBoundary { event: 1001, question: 601, state: 201, decision_at: at,
+        established_reference: 602, permitted_reference: 603, operation_contract: 604, resolved_operation: 0 };
+    let empty: DemandEvidence = DemandEvidence { event: 0, state: 0, reference: 0, authority: 0, available_at: 0, status: ObservationStatus.Absent };
+    let blank: OperationCandidate = OperationCandidate { operation: 0, contract: 0, evidence: empty, ready: false, cost_known: false, cost: 0 };
+    iterate i over prior carrying cs: [OperationCandidate; 4] = [blank; 4] {
+        let e: DemandEvidence = DemandEvidence { event: 1001, state: 201, reference: 801 + i, authority: 301, available_at: at, status: ObservationStatus.Present };
+        next cs = replace(cs, i, OperationCandidate { operation: 1 + i, contract: 604, evidence: e, ready: true, cost_known: true, cost: prior[i].steps });
+    }
+    return GuidanceProblem { boundary: b, candidates: cs, ranking_reference: 605, cost_unit: 606, max_candidates: 8, max_operation_cost: 3000000 };
+}
+
+fn row(op: u64, sample: Sample) -> (result: TestReplayOutcome) {
+    return TestReplayOutcome { event: 1001, question: 601, state: 201, operation: op, permitted_reference: 603,
+        source_reference: 1000, reference: 900 + op, authority: 301, observed_at: sample.at, cost_unit: 606,
+        cost: sample.steps, kind: OutcomeKind.Observed, verdict: select(sample.failed, WorkVerification.Failed, WorkVerification.Passed), cost_known: true };
+}
+
+fn main(context: ApplicationContext) -> (result: ApplicationExit)
+    capability records
+    capability tree
+    capability ticker
+    effect clock_read authorized_by ticker
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect fs_list authorized_by tree
+    effect fs_read authorized_by tree
+    effect sha256_digest authorized_by records
+{
+    let invalid: ApplicationExit = app.failure([105,110,118,97,108,105,100,32,114,101,112,108,97,121,32,105,110,112,117,116,115], 1);
+    if context.argv_count != 2 || context.argv[1].len != 64 { return invalid; }
+    let prepare: bool = verify.equal(context.argv[0], [112,114,101,112,97,114,101]);
+    if !prepare && !verify.equal(context.argv[0], [101,118,97,108,117,97,116,101]) { return invalid; }
+    let plan_path: [byte; up_to 64] = [112,108,97,110,46,106,115,111,110];
+    let result_path: [byte; up_to 64] = [114,101,112,108,97,121,45,114,101,99,101,105,112,116,46,106,115,111,110];
+    let count: u64 = fs_list_count();
+    if count > 1024 { return invalid; }
+    let pad: [byte; 1024] = [0; 1024];
+    iterate k over pad[0..count] carrying seen: u64 = 0 {
+        let path: [byte; up_to 64] = fs_entry_name_at(k);
+        if verify.equal(path, result_path) || (prepare && verify.equal(path, plan_path)) { return invalid; }
+        next seen = seen + 1;
+    }
+    let sources_inventory: inventory.Inventory = receipt.read_inventory([115,111,117,114,99,101,115,46,106,115,111,110]);
+    if sources_inventory.files.len == 0 { return invalid; }
+    let sources: [byte; up_to 64] = ids.hex(sha256_pages(structured_encode(sources_inventory)));
+    let tests_inventory: inventory.Inventory = receipt.read_inventory([116,101,115,116,46,106,115,111,110]);
+    if tests_inventory.files.len == 0 { return invalid; }
+    let tests: [byte; up_to 64] = ids.hex(sha256_pages(structured_encode(tests_inventory)));
+    let language_inventory: inventory.Inventory = receipt.read_inventory([108,97,110,103,117,97,103,101,46,106,115,111,110]);
+    if language_inventory.files.len == 0 { return invalid; }
+    let language: [byte; up_to 64] = ids.hex(sha256_pages(structured_encode(language_inventory)));
+    let catalog: [verify.Suite; 6] = verify.catalog();
+    let blank: Sample = Sample { steps: 0, failed: false, at: 0, digest: [] };
+    iterate i over catalog[0..4] carrying samples: [Sample; 4] = [blank; 4] {
+        let name: [byte; up_to 32] = catalog[i].name;
+        let path: [byte; up_to 64] = executor.scoped(name, [110,97,116,105,118,101,45,114,101,115,117,108,116,46,106,115,111,110]);
+        let run: executor.Receipt = structured_project(executor.scoped(name, [101,120,101,99,117,116,105,111,110,46,106,115,111,110]), [109,110,99,115,46,109,111,100,101,108,115,46,101,120,101,99,117,116,105,111,110,47,49], [123,125]);
+        if !verify.equal(run.suite, name) || run.started_ms > run.finished_ms || !receipt.matches(path, run.result_sha256) { return app.failure(name, 1); }
+        let report: evidence.Report = structured_project(path, [109,110,99,115,46,116,101,115,116,45,114,101,115,117,108,116,47,49], [123,125]);
+        let check: ApplicationExit = evidence.inspect(report, name);
+        if check.exit_code != 0 { return check; }
+        iterate j over report.tests carrying total: u64 = 0 { next total = total + report.tests[j].execution.steps; }
+        next samples = replace(samples, i, Sample { steps: total, failed: report.summary.failed != 0, at: run.finished_ms, digest: run.result_sha256 });
+    }
+    let schema: [byte; up_to 64] = [109,110,99,115,46,109,111,100,101,108,115,46,110,97,116,105,118,101,45,112,108,97,110,47,49];
+    if prepare {
+        let at: u64 = clock_read();
+        iterate j over samples carrying ready: bool = true { next ready = ready && samples[j].at <= at; }
+        if !ready { return invalid; }
+        let frozen: Frozen = Frozen { schema_version: schema, decision_at: at, prior: samples, compiler_sha256: context.argv[1][0..64],
+            source_sha256: sources, test_sha256: tests, language_sha256: language, baseline: guide_operations(problem(samples, at)) };
+        if structured_write(plan_path, schema, frozen) == 0 { return invalid; }
+        return app.success([112,114,101,112,97,114,101,100]);
+    }
+    let plan: Frozen = structured_project(plan_path, schema, [123,125]);
+    if !verify.equal(plan.compiler_sha256, context.argv[1]) || !verify.equal(plan.source_sha256, sources)
+        || !verify.equal(plan.test_sha256, tests) || !verify.equal(plan.language_sha256, language) { return invalid; }
+    let p: GuidanceProblem = problem(plan.prior, plan.decision_at);
+    let expected: Guidance = guide_operations(p);
+    if !verify.equal(ids.hex(sha256_pages(structured_encode(expected))), ids.hex(sha256_pages(structured_encode(plan.baseline)))) { return invalid; }
+    iterate j over samples carrying rows: [TestReplayOutcome; 4] = [row(1, samples[0]); 4] {
+        let run: executor.Receipt = structured_project(executor.scoped(catalog[j].name, [101,120,101,99,117,116,105,111,110,46,106,115,111,110]), [109,110,99,115,46,109,111,100,101,108,115,46,101,120,101,99,117,116,105,111,110,47,49], [123,125]);
+        if run.started_ms <= plan.decision_at || plan.prior[j].at > plan.decision_at { return invalid; }
+        next rows = replace(rows, j, row(j + 1, samples[j]));
+    }
+    let missing: TestReplayEvaluation = evaluate_initial_test(p, 1000, rows[0..1], 1);
+    if missing.accepted { return invalid; }
+    iterate k up_to 5 carrying calls: [TestReplayEvaluation; 5] = [missing; 5] {
+        let call: TestReplayEvaluation = evaluate_initial_test(p, 1000, rows, k);
+        if !call.accepted { return invalid; }
+        next calls = replace(calls, k, call);
+    }
+    let record_out: Evaluation = Evaluation { schema_version: [109,110,99,115,46,109,111,100,101,108,115,46,110,97,116,105,118,101,45,114,101,112,108,97,121,47,49], plan_sha256: ids.hex(sha256_pages(structured_encode(plan))),
+        observations: samples, alternatives: calls, missing_alternatives: missing, model_invocations: 0 };
+    if structured_write(result_path, record_out.schema_version, record_out) == 0 { return invalid; }
+    return app.success([101,118,97,108,117,97,116,101,100]);
+}

@@ -152,8 +152,8 @@ artifact admission and retained runtime sessions remain their owning responsibil
 
 ## Resource evidence
 
-Run `python3 scripts/verify.py` for the 45 native tests and original regression
-measurements; run `python3 scripts/measure_residual.py` for stage measurements.
+Run the native verification procedure in [Native verification](NATIVE_VERIFICATION.md) for the 45 native tests and original regression
+measurements; run the native measurement procedure for stage measurements.
 The latter transports native-created Models, Signals and Assemblies into later
 native calls, with the compiler ABI checking every nested field. It converts
 returned record field tuples to host-input maps and preserves numeric values and

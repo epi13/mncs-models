@@ -10,15 +10,9 @@ and its stronger deterministic result remain unchanged and verified.
 
 ## Construct, inspect and revise
 
-Run `python3 scripts/verify.py` from this repository. `--suite foundation` preserves
-the original fourteen tests; `--suite composition` runs the composition suite and
-native callable measurements. MNCS Language and Test are resolved through the Git
-common directory, including from nested linked worktrees. Explicit environment
-variables retain the prior toolchain selection behavior. Application artifacts use the native tool's bounded shared cache in the Git common
-directory, separated by compiler executable path; an explicit cache override wins.
-Python only invokes the
-native compiler/Test path and packages hashes and observations; it performs no
-inference, routing, labeling, evaluation or parameter optimization.
+Use [native verification](NATIVE_VERIFICATION.md) with the final selector
+`foundation` for the fourteen original tests or `composition` for composition
+tests, callable measurements and the compact-view refusal.
 
 The constructors in `tests/native/composition.mncs` are executable examples:
 

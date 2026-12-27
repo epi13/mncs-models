@@ -14,6 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
+      MNCS_NATIVE_APPLICATION_CACHE_DIR: ${{ github.workspace }}/compiler-cache
       MNCS_TEST_ROOT: ${{ github.workspace }}/mncs-test
       MNCS_STDLIB_ROOT: ${{ github.workspace }}/mncs-stdlib
       MNCS_LIBRARY_PATH: ${{ github.workspace }}/mncs-stdlib/library
@@ -62,3 +63,37 @@ jobs:
       - name: Verify the complete batch
         working-directory: ${{ runner.temp }}/evidence
         run: '"$GITHUB_WORKSPACE/models/bin/mncs-models" check'
+      - name: Verify source boundary
+        working-directory: models
+        run: |
+          if git ls-files | grep -E '\.(py|sh|ps1|rs|c|cpp|js|mjs|ts|go|rb|sc)$'; then exit 1; fi
+          git grep -I -l '^#!' -- . | while read -r entry; do
+            grep -q '^#!/usr/bin/env -S mncs-gen10 run-launcher$' "$entry" || exit 1
+          done
+      - name: Record baseline and replay a later batch
+        run: |
+          models="$GITHUB_WORKSPACE/models"
+          compiler="$GITHUB_WORKSPACE/bootstrap/target/release/mncs"
+          libs="$models/src:$models/experiments/first_guidance:$models/tests/fixtures:$MNCS_TEST_ROOT/native:$GITHUB_WORKSPACE/mncs-language/library"
+          for mode in prepare evaluate; do
+            if [ "$mode" = prepare ]; then
+              cd "$RUNNER_TEMP/evidence"
+            else
+              cd "$models"
+              mkdir "$RUNNER_TEMP/final"
+              bin/mncs-models run --grant-process "executor=$compiler" --grant-fs "output=$RUNNER_TEMP/final" -- "$compiler" "$libs" all
+              cd "$RUNNER_TEMP/final"
+              "$models/bin/mncs-models" check
+              cp "$RUNNER_TEMP/evidence/plan.json" .
+            fi
+            "$models/bin/mncs-models" inventory --grant-fs "tree=$models" -- sources.json
+            "$models/bin/mncs-models" inventory --grant-fs "tree=$MNCS_TEST_ROOT/native" -- test.json
+            "$models/bin/mncs-models" inventory --grant-fs "tree=$GITHUB_WORKSPACE/mncs-language/library" -- language.json
+            "$models/bin/mncs-models" replay "$mode" "$(sha256sum "$compiler" | cut -d' ' -f1)"
+          done
+      - name: Measure residual stages and weight trials
+        working-directory: models
+        run: |
+          compiler="$GITHUB_WORKSPACE/bootstrap/target/release/mncs"
+          mkdir "$RUNNER_TEMP/stages"
+          bin/mncs-models measure --grant-process "executor=$compiler" --grant-fs "output=$RUNNER_TEMP/stages" -- "$compiler" "$PWD/src:$PWD/tests/fixtures:$MNCS_TEST_ROOT/native:$GITHUB_WORKSPACE/mncs-language/library"

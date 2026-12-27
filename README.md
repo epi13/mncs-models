@@ -28,7 +28,7 @@ exclusions and unknowns. A bounded operation-selection contract preserves an
 owner-supplied permitted set, deterministic bypass, least-cost baseline, abstention
 and separate observed outcomes. It executes no tooling and fits no learned guide.
 
-Run `python3 scripts/verify.py` (71 native tests). See the
+Run the native verification procedure in `docs/NATIVE_VERIFICATION.md` (91 native tests). See the
 [activity and ambience audit](docs/AGENT_BURDEN.md),
 [native guidance contracts](docs/DECISION_GUIDANCE.md) and RFC 0005.
 Historical context/projection deficiencies support deterministic improvements;
@@ -42,8 +42,8 @@ The same Model supports compact 5/20/100-slot backing, immutable edits, projecte
 admission and lexical validation reuse. No caller-supplied validation certificate
 is trusted.
 
-Run `python3 scripts/verify.py` (including the preserved 45 native tests), then
-`python3 scripts/measure_residual.py` for source-bound stage measurements and numeric
+Run the native verification procedure in `docs/NATIVE_VERIFICATION.md` (including the preserved 45 native tests), then
+the native measurement procedure for frozen-input stage measurements and numeric
 JSON interchange. See [residual contracts and measured costs](docs/RESIDUAL_INTELLIGENCE.md),
 [the real-evidence audit](docs/OPERATIONAL_EVIDENCE.md), and
 [the direct-weight trial boundary](docs/DIRECT_WEIGHT_TRIAL.md).
@@ -56,7 +56,7 @@ identified micro-models, explicit lane contracts, deterministic sum/concatenatio
 learned glue, component revision and rollback, refusal propagation and source traces.
 The same executor is verified at two, three and ten connected components.
 
-Run `python3 scripts/verify.py` to verify the original fourteen native tests plus
+Run the native verification procedure in `docs/NATIVE_VERIFICATION.md` to verify the original fourteen native tests plus
 the composition suite and record native callable measurements. See
 [composition contracts and measured results](docs/COMPOSITION.md). The frozen
 synthetic experiment found that a local glue edit regressed held-out performance;
@@ -260,8 +260,8 @@ explicit numerical parameters, validation, inference, immutable parameter edits,
 and provenance-preserving complementary-view predictions. It supports up to 100
 parameters without an external inference runtime.
 
-Run `python3 scripts/verify.py` with sibling MNCS Language, Test and Stdlib checkouts.
-Set `MNCS_STDLIB_DIR` to use another Stdlib checkout. The native application
+Run the native verification procedure in `docs/NATIVE_VERIFICATION.md` with sibling MNCS Language, Test and Stdlib checkouts.
+Set `MNCS_STDLIB_ROOT` to use another Stdlib checkout. The native application
 in `tests/verification.mncs` selects suites and probes, checks complete passing
 Test reports against the selected identities and source paths, and admits
 step counts only from the requested module and function. It accepts up to 128
@@ -277,11 +277,10 @@ execution objects pass through unchanged. Timings are expressed in seconds
 with millisecond resolution. The receipt records the observed toolchain
 revisions and does not attest how the compiler binary was built.
 
-The Python launcher supplies Git revisions, compiler hashes, and the initial
-timestamp. It stages each run in a separate directory and publishes
-`receipt.json` last, after the native checks succeed. Use the launcher for a
-source-bound replay receipt. The direct command below produces the execution
-report and raw artifacts alone.
+The [native launcher](docs/NATIVE_VERIFICATION.md) accepts an empty
+evidence directory. Keep source-bound single-suite receipts separate from
+batch execution reports. The direct command below produces the latter
+for one suite.
 
 To run a single suite directly from the repository root on Linux, choose an
 empty output directory and one of `foundation`, `composition`, `residual`,
@@ -366,8 +365,8 @@ Apache-2.0.
 examines the repaired deterministic baseline. The available replay does not supply
 an eligible changed-source learning cohort; no learned utility or controlled
 direct-weight trial is claimed. Existing negative results remain preserved.
-Run `python3 scripts/verify.py --output-root outputs/my-check` to retain prior
-receipts; `--suite replay` checks the complete-alternative evaluation boundary.
+Use a fresh evidence directory for each run. The `replay` suite checks
+complete-alternative evaluation.
 
 ## Executed tiny-model feasibility
 

@@ -1,0 +1,72 @@
+mncs 0.19;
+module mncs.models.measure;
+
+use mncs.std.application.v1 as app;
+use mncs.std.byte_writer.v1 as out;
+use mncs.std.process.v1 as proc;
+use mncs.test.identity_pages as ids;
+use mncs.models.execute as executor;
+use mncs.models.verification as verify;
+use mncs.models.artifacts as artifacts;
+use mncs.models.residual_plan as residual;
+
+record StageResult {
+    label: [byte; up_to 48], function: [byte; up_to 48], vm_steps: u64,
+    duration_ms: u64, result_sha256: [byte; up_to 64], artifact_sha256: [byte; up_to 64]
+}
+record MeasuredCall { status: [byte; up_to 16], artifact_sha256: [byte; up_to 64], steps: u64 }
+record Captured {
+    schema_version: [byte; up_to 64], namespace: [byte; up_to 128],
+    function: [byte; up_to 48], status: [byte; up_to 16], call: MeasuredCall
+}
+record Measurements { schema_version: [byte; up_to 64], measurements: [StageResult; 25] }
+
+// Re-execute the published inputs as independent calls. Preserve the raw
+// return values so changes to a stage are visible even when its cost is stable.
+fn main(context: ApplicationContext) -> (result: ApplicationExit)
+    capability executor
+    capability records
+    capability output
+    effect process_run authorized_by executor
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+    effect fs_write authorized_by output
+    effect fs_list authorized_by output
+{
+    if context.argv_count != 2 || fs_list_count() != 0 { return app.failure([101,120,112,101,99,116,101,100,32,99,111,109,112,105,108,101,114,44,32,108,105,98,114,97,114,105,101,115,32,97,110,100,32,101,109,112,116,121,32,111,117,116,112,117,116], 2); }
+    let p: residual.Plan = residual.plan();
+    let blank: StageResult = StageResult { label: [], function: [], vm_steps: 0, duration_ms: 0, result_sha256: [], artifact_sha256: [] };
+    let slots: [StageResult; 25] = [blank; 25];
+    iterate i over slots carrying rows: [StageResult; 25] = slots {
+        let trial: bool = i >= p.stages.len;
+        let stage: residual.Stage = p.stages[select(trial, 0, i)];
+        let index: u64 = select(trial, i, p.stages.len) - p.stages.len;
+        let label: [byte; up_to 48] = select(trial, p.trials[index].label, stage.label);
+        let function: [byte; up_to 48] = select(trial, p.scorer, stage.function);
+        let trial_source: [byte; up_to 64] = [115,114,99,47,109,111,100,101,108,115,47,116,114,105,97,108,46,109,110,99,115];
+        let test_source: [byte; up_to 64] = [116,101,115,116,115,47,110,97,116,105,118,101,47,114,101,115,105,100,117,97,108,46,109,110,99,115];
+        let trial_module: [byte; up_to 128] = [109,110,99,115,46,109,111,100,101,108,115,46,116,114,105,97,108];
+        let test_module: [byte; up_to 128] = [109,110,99,115,46,109,111,100,101,108,115,46,114,101,115,105,100,117,97,108,95,116,101,115,116,115];
+        let namespace: [byte; up_to 128] = select(trial, trial_module, test_module);
+        let args: ByteWriter = out.append(out.append(out.append(out.open(), [111,117,116,112,117,116,115,47,114,101,115,105,100,117,97,108,47]), label), [46,97,114,103,115,46,106,115,111,110]);
+        let observed: ProcessCapture = executor.run(context, [[99,97,108,108], select(trial, trial_source, test_source), [45,45,109,111,100,117,108,101], namespace,
+            [45,45,102,117,110,99,116,105,111,110], function, [45,45,97,114,103,115], out.finish(args), [45,45,115,116,101,112,45,98,117,100,103,101,116], [51,48,48,48,48,48,48]]);
+        if !executor.complete(observed, 0) { return app.failure(label, 1); }
+        let report: Captured = structured_decode_project(observed.stdout, [], [123,34,110,97,109,101,115,112,97,99,101,34,58,34,109,111,100,117,108,101,34,125]);
+        let returned: [byte; up_to 16] = [114,101,116,117,114,110,101,100];
+        if !verify.equal(report.schema_version, [109,110,99,115,46,97,112,112,108,105,99,97,116,105,111,110,45,99,97,108,108,47,49]) || !verify.equal(report.status, returned)
+            || !verify.equal(report.call.status, returned) || !verify.equal(report.namespace, namespace)
+            || !verify.equal(report.function, function) || report.call.artifact_sha256.len != 64 { return app.failure(label, 1); }
+        if trial && index == 1 && !verify.equal(report.call.artifact_sha256, rows[23].artifact_sha256) { return app.failure(label, 1); }
+        let pad: [byte; 64] = [0; 64];
+        let suffix: [byte; 5] = [46,106,115,111,110];
+        let file: [byte; 64] = copy_span(copy_span(pad, 0, label, 0, label.len), label.len, suffix, 0, 5);
+        if !artifacts.save(file[0..label.len + 5], false, observed.stdout) { return app.failure(label, 1); }
+        next rows = replace(rows, i, StageResult { label: label, function: function, vm_steps: report.call.steps,
+            duration_ms: observed.duration_ms, result_sha256: ids.hex(sha256_pages(observed.stdout)), artifact_sha256: report.call.artifact_sha256 });
+    }
+    let result_rows: Measurements = Measurements { schema_version: [109,110,99,115,46,109,111,100,101,108,115,46,102,105,120,116,117,114,101,45,109,101,97,115,117,114,101,109,101,110,116,115,47,49], measurements: rows };
+    if !artifacts.save([115,116,97,103,101,115,46,106,115,111,110], true, structured_encode(result_rows)) { return app.failure([115,116,97,103,101,115], 1); }
+    return app.success([50,53]);
+}

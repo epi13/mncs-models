@@ -9,20 +9,169 @@
       "program": "@self",
       "skip": 1,
       "prefix": [
-        "run-app", {"relative": "../tests/execute.json"},
-        "--library", {"relative": "../../mncs-test", "root_env": "MNCS_TEST_ROOT", "suffix": "native"},
-        "--library", {"relative": "../../mncs-stdlib", "root_env": "MNCS_STDLIB_ROOT", "suffix": "library"},
-        "--grant-time", "ticker", "--grant-structured", "records", "--step-budget", "128000000"
+        "run-app",
+        {
+          "relative": "../tests/execute.json"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test",
+          "root_env": "MNCS_TEST_ROOT",
+          "suffix": "native"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib",
+          "root_env": "MNCS_STDLIB_ROOT",
+          "suffix": "library"
+        },
+        "--grant-time",
+        "ticker",
+        "--grant-structured",
+        "records",
+        "--step-budget",
+        "128000000"
       ]
     },
     "check": {
       "program": "@self",
       "skip": 1,
       "prefix": [
-        "run-app", {"relative": "../tests/check_batch.json"},
-        "--library", {"relative": "../../mncs-test", "root_env": "MNCS_TEST_ROOT", "suffix": "native"},
-        "--library", {"relative": "../../mncs-stdlib", "root_env": "MNCS_STDLIB_ROOT", "suffix": "library"},
-        "--grant-structured", "records", "--step-budget", "128000000", "--grant-fs", "tree=.", "--"
+        "run-app",
+        {
+          "relative": "../tests/check_batch.json"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test",
+          "root_env": "MNCS_TEST_ROOT",
+          "suffix": "native"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib",
+          "root_env": "MNCS_STDLIB_ROOT",
+          "suffix": "library"
+        },
+        "--grant-structured",
+        "records",
+        "--step-budget",
+        "128000000",
+        "--grant-fs",
+        "tree=.",
+        "--"
+      ]
+    },
+    "measure": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../tests/measure.json"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test",
+          "root_env": "MNCS_TEST_ROOT",
+          "suffix": "native"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib",
+          "root_env": "MNCS_STDLIB_ROOT",
+          "suffix": "library"
+        },
+        "--grant-structured",
+        "records",
+        "--step-budget",
+        "128000000"
+      ]
+    },
+    "inventory": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../tests/inventory.json"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test",
+          "root_env": "MNCS_TEST_ROOT",
+          "suffix": "native"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib",
+          "root_env": "MNCS_STDLIB_ROOT",
+          "suffix": "library"
+        },
+        "--grant-structured",
+        "records",
+        "--step-budget",
+        "128000000"
+      ]
+    },
+    "receipt": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../tests/receipt.json"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test",
+          "root_env": "MNCS_TEST_ROOT",
+          "suffix": "native"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib",
+          "root_env": "MNCS_STDLIB_ROOT",
+          "suffix": "library"
+        },
+        "--grant-structured",
+        "records",
+        "--step-budget",
+        "128000000",
+        "--grant-fs",
+        "tree=.",
+        "--"
+      ]
+    },
+    "replay": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../tests/replay.json"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test",
+          "root_env": "MNCS_TEST_ROOT",
+          "suffix": "native"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib",
+          "root_env": "MNCS_STDLIB_ROOT",
+          "suffix": "library"
+        },
+        "--grant-structured",
+        "records",
+        "--step-budget",
+        "128000000",
+        "--grant-time",
+        "ticker",
+        "--grant-fs",
+        "tree=.",
+        "--"
       ]
     }
   }

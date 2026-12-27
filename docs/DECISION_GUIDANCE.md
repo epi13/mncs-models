@@ -118,7 +118,7 @@ telemetry collection are not implemented here.
 
 ## Reproduction and scope
 
-Run `python3 scripts/verify.py`, or `--suite guidance` for the new 26 tests and six
+Run the native verification procedure in [Native verification](NATIVE_VERIFICATION.md), or the `guidance` selector for the new 26 tests and six
 callable probes. `mncs call` accepts the native records through the existing typed
 numeric/finite/record/sequence interchange; agents need not edit inference code
 to supply a new candidate list. The tests exercise classification prerequisites,
