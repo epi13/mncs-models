@@ -1,0 +1,186 @@
+mncs 0.19;
+module mncs.models.handoff_app;
+
+use mncs.std.application.v1 as app;
+use mncs.models.micro;
+use mncs.models.compose;
+use mncs.models.handoff;
+
+record CentroidState {
+    nclasses: i64,
+    class_ids: [i64; 4],
+    counts: [i64; 4],
+    sums: [[i64; 4]; 4],
+    revision: i64,
+    ndim: i64
+}
+record Config { ndim: i64 }
+record TrainCounts { rows_seen: i64, rows_used: i64, rows_skipped: i64 }
+record LearnArtifact {
+    schema_version: [byte; up_to 64],
+    name: [byte; up_to 1024],
+    algorithm: [byte; up_to 256],
+    operator: i64,
+    scope: i64,
+    timescale: i64,
+    feature_names: [[byte; up_to 256]; up_to 3],
+    state: CentroidState,
+    dataset_digest: [byte; up_to 1024],
+    dataset_rows: u64,
+    config: Config,
+    train: TrainCounts,
+    revision: i64
+}
+
+record HandoffReceipt {
+    schema_version: [byte; up_to 64],
+    source_artifact: [byte; up_to 1024],
+    artifact_name: [byte; up_to 1024],
+    dataset_digest: [byte; up_to 1024],
+    revision: i64,
+    ndim: i64,
+    nclasses: i64,
+    micro_representable: bool,
+    lower_status: u64,
+    predicted_label: i64,
+    dist2: i64,
+    composed: bool,
+    assembly_status: u64,
+    composed_margin: i64,
+    ancestors: u64,
+    evidence_mask: u64,
+    multiplies: u64,
+    additions: u64
+}
+
+record PagedApplicationExit {
+    stdout: [[byte; up_to 4096]; up_to 1024],
+    stderr: [byte; up_to 1024],
+    exit_code: i64
+}
+
+fn refused(msg: [byte; up_to 1024]) -> (result: PagedApplicationExit) {
+    return PagedApplicationExit { stdout: [], stderr: msg, exit_code: 1 };
+}
+
+fn valid_sha256_digest(s: [byte; up_to 1024]) -> (result: bool) {
+    if s.len != 71 || s[0..7] != [115,104,97,50,53,54,58] { return false; }
+    let hex_part: [byte; up_to 1024] = s[7..71];
+    iterate i over hex_part carrying ok: bool = true {
+        let b: byte = hex_part[i];
+        next ok = ok && ((b >= 48 && b <= 57) || (b >= 97 && b <= 102));
+    }
+    return ok;
+}
+
+fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+{
+    if ctx.argv_count != 2 {
+        return refused([101,120,112,101,99,116,101,100,32,97,114,116,105,102,97,99,116,32,97,110,100,32,102,101,97,116,117,114,101,115]);
+    }
+    let art_path: [byte; up_to 1024] = ctx.argv[0];
+    let feat_arg: [byte; up_to 1024] = ctx.argv[1];
+    let body: LearnArtifact = structured_read(art_path, [109,110,99,115,46,108,101,97,114,110,45,97,114,116,105,102,97,99,116,47,49]);
+    let s: CentroidState = body.state;
+    if body.algorithm != [99,101,110,116,114,111,105,100,95,117,112,100,97,116,101] ||
+       !valid_sha256_digest(body.dataset_digest) ||
+       body.revision <= 0 || body.revision != s.revision ||
+       s.ndim < 1 || s.ndim > 3 || s.ndim != body.feature_names.len as i64 || s.ndim != body.config.ndim ||
+       s.nclasses < 1 || s.nclasses > 4 {
+        return refused([105,110,118,97,108,105,100,32,108,101,97,114,110,32,97,114,116,105,102,97,99,116]);
+    }
+    let f_pages: [[byte; up_to 4096]; up_to 1024] = [[91], feat_arg, [93]];
+    let feats: [i64; up_to 4] = structured_decode(f_pages, []);
+    if feats.len as i64 != s.ndim {
+        return refused([102,101,97,116,117,114,101,32,97,114,105,116,121,32,109,105,115,109,97,116,99,104]);
+    }
+    iterate i over feats carrying padded: [i64; 8] = [0; 8] {
+        next padded = replace(padded, i, feats[i]);
+    }
+    let sig: Signal = Signal { values: padded, width: s.ndim as u64 };
+    let cand: LearnCandidate = LearnCandidate {
+        identity: 501,
+        revision: s.revision as u64,
+        parent: 0,
+        provenance: 701,
+        dataset_digest_id: 1,
+        ndim: s.ndim,
+        nclasses: s.nclasses,
+        class_ids: s.class_ids,
+        counts: s.counts,
+        sums: s.sums,
+        admitted: true
+    };
+    let exact: Classification = eval_centroid(cand, sig);
+    if exact.status != 0 {
+        return refused([99,101,110,116,114,111,105,100,32,101,118,97,108,117,97,116,105,111,110,32,102,97,105,108,101,100]);
+    }
+    let low: LowerResult = lower_to_micro(cand);
+    let mut_rep: bool = low.status == 0;
+    if mut_rep {
+        let cm: Classification = classify_micro(cand, low.model, sig);
+        if cm.status == 0 {
+            if cm.label != exact.label || cm.dist2 != exact.dist2 {
+                return refused([110,117,109,101,114,105,99,32,112,97,114,105,116,121,32,109,105,115,109,97,116,99,104]);
+            }
+        }
+        if s.nclasses == 2 && cm.status == 0 {
+            let asm: Assembly = compose_two_class(low.model, 800, 1, 0, 801, 502, [-1, 1, 0], -1);
+            let obs: Observation = Observation {
+                signal: sig,
+                statuses: [0, 0, 0, 0, 0, 0, 0, 0],
+                evidence: [101, 102, 103, 0, 0, 0, 0, 0],
+                event: 100
+            };
+            let r: Run = run(asm, obs, 2, Budget { nodes: 16, multiplies: 100 });
+            let t1: Trace = r.traces[1];
+            let rec: HandoffReceipt = HandoffReceipt {
+                schema_version: [109,110,99,115,46,109,111,100,101,108,115,46,108,101,97,114,110,45,104,97,110,100,111,102,102,47,49],
+                source_artifact: art_path,
+                artifact_name: body.name,
+                dataset_digest: body.dataset_digest,
+                revision: body.revision,
+                ndim: s.ndim,
+                nclasses: s.nclasses,
+                micro_representable: true,
+                lower_status: low.status,
+                predicted_label: exact.label,
+                dist2: exact.dist2,
+                composed: true,
+                assembly_status: r.status,
+                composed_margin: t1.signal.values[0],
+                ancestors: t1.ancestors,
+                evidence_mask: t1.evidence_mask,
+                multiplies: r.multiplies,
+                additions: r.additions
+            };
+            let enc: [[byte; up_to 4096]; up_to 1024] = structured_encode(rec);
+            return PagedApplicationExit { stdout: enc, stderr: [], exit_code: 0 };
+        }
+    }
+    let rec2: HandoffReceipt = HandoffReceipt {
+        schema_version: [109,110,99,115,46,109,111,100,101,108,115,46,108,101,97,114,110,45,104,97,110,100,111,102,102,47,49],
+        source_artifact: art_path,
+        artifact_name: body.name,
+        dataset_digest: body.dataset_digest,
+        revision: body.revision,
+        ndim: s.ndim,
+        nclasses: s.nclasses,
+        micro_representable: mut_rep,
+        lower_status: low.status,
+        predicted_label: exact.label,
+        dist2: exact.dist2,
+        composed: false,
+        assembly_status: 0,
+        composed_margin: 0,
+        ancestors: 0,
+        evidence_mask: 0,
+        multiplies: exact.multiplies,
+        additions: exact.additions
+    };
+    let enc2: [[byte; up_to 4096]; up_to 1024] = structured_encode(rec2);
+    return PagedApplicationExit { stdout: enc2, stderr: [], exit_code: 0 };
+}

@@ -1,0 +1,297 @@
+mncs 0.18;
+module mncs.models.handoff;
+use mncs.models.micro;
+use mncs.models.compose;
+
+// Versioned typed handoff from mncs-learn nearest-centroid artifacts (mncs.learn-artifact/1)
+// into mncs-models structure and composition (mncs.models.learn-handoff/1).
+// Topology remains independent from learned state; no training occurs here.
+
+record LearnCandidate {
+    identity: u64,
+    revision: u64,
+    parent: u64,
+    provenance: u64,
+    dataset_digest_id: u64,
+    ndim: i64,
+    nclasses: i64,
+    class_ids: [i64; 4],
+    counts: [i64; 4],
+    sums: [[i64; 4]; 4],
+    admitted: bool
+}
+
+// status: 0 ok, 1 invalid_candidate, 2 out_of_micro_range, 3 overflow
+record LowerResult { status: u64, model: Model }
+
+// status: 0 ok, 1 invalid_candidate, 2 invalid_input, 3 overflow
+record Classification { status: u64, label: i64, dist2: i64, score: i64, multiplies: u64, additions: u64 }
+
+record IntChecked { value: i64, ok: bool }
+
+fn c_add(a: i64, b: i64) -> (result: IntChecked) {
+    let lim: i64 = 9223372036854775807;
+    let minv: i64 = -9223372036854775807;
+    if b > 0 { if a > lim - b { return IntChecked { value: 0, ok: false }; } }
+    if b < 0 { if a < minv - b { return IntChecked { value: 0, ok: false }; } }
+    return IntChecked { value: a + b, ok: true };
+}
+
+fn c_sub(a: i64, b: i64) -> (result: IntChecked) {
+    let lim: i64 = 9223372036854775807;
+    let minv: i64 = -9223372036854775807;
+    if b < 0 { if a > lim + b { return IntChecked { value: 0, ok: false }; } }
+    if b > 0 { if a < minv + b { return IntChecked { value: 0, ok: false }; } }
+    return IntChecked { value: a - b, ok: true };
+}
+
+fn c_mul(a: i64, b: i64) -> (result: IntChecked) {
+    if a == 0 || b == 0 { return IntChecked { value: 0, ok: true }; }
+    let lim: i64 = 9223372036854775807;
+    let minv: i64 = -9223372036854775807;
+    if a < minv || b < minv { return IntChecked { value: 0, ok: false }; }
+    let abs_a: i64 = select(a < 0, 0 - a, a);
+    let abs_b: i64 = select(b < 0, 0 - b, b);
+    if abs_a > lim / abs_b { return IntChecked { value: 0, ok: false }; }
+    return IntChecked { value: a * b, ok: true };
+}
+
+fn candidate_valid(c: LearnCandidate) -> (result: bool) {
+    if !c.admitted || c.identity == 0 || c.revision == 0 || c.parent >= c.revision || c.provenance == 0 || c.dataset_digest_id == 0 { return false; }
+    if c.ndim < 1 || c.ndim > 3 || c.nclasses < 1 || c.nclasses > 4 { return false; }
+    iterate k up_to 4 carrying ok: bool = true {
+        let active: bool = (k as i64) < c.nclasses;
+        let cnt_ok: bool = select(active, c.counts[k] > 0, c.counts[k] == 0);
+        let id_ok: bool = select(active, c.class_ids[k] >= 0, c.class_ids[k] == 0);
+        iterate p up_to 4 carrying uniq: bool = true {
+            next uniq = uniq && !(active && p < k && c.class_ids[p] == c.class_ids[k]);
+        }
+        let row: [i64; 4] = c.sums[k];
+        iterate d up_to 4 carrying pad_ok: bool = true {
+            let unused: bool = !active || (d as i64) >= c.ndim;
+            next pad_ok = pad_ok && (!unused || row[d] == 0);
+        }
+        next ok = ok && cnt_ok && id_ok && uniq && pad_ok;
+    }
+    return ok;
+}
+
+record PackAcc { values: [i64; 100], status: u64 }
+
+fn pack_class_row(acc: PackAcc, c: LearnCandidate, k: u64) -> (result: PackAcc) {
+    if acc.status != 0 || (k as i64) >= c.nclasses { return acc; }
+    let stride: u64 = (c.ndim as u64) + 1;
+    let base: u64 = k * stride;
+    let count: i64 = c.counts[k];
+    let row: [i64; 4] = c.sums[k];
+    iterate d up_to 4 carrying st: PackRowAcc = PackRowAcc { values: acc.values, norm2: 0, status: 0 } {
+        next st = pack_dim(st, row[d], count, base, d, c.ndim);
+    }
+    if st.status != 0 { return PackAcc { values: acc.values, status: st.status }; }
+    let bias: i64 = 0 - st.norm2;
+    if bias < -100 || bias > 100 { return PackAcc { values: acc.values, status: 2 }; }
+    return PackAcc { values: replace(st.values, base + (c.ndim as u64), bias), status: 0 };
+}
+
+record PackRowAcc { values: [i64; 100], norm2: i64, status: u64 }
+
+fn pack_dim(st: PackRowAcc, total: i64, count: i64, base: u64, d: u64, ndim: i64) -> (result: PackRowAcc) {
+    if st.status != 0 || (d as i64) >= ndim { return st; }
+    // Truncating integer division matches mncs.learn.centroid.v1 exactly.
+    let center: i64 = total / count;
+    let w2: IntChecked = c_mul(2, center);
+    if !w2.ok { return PackRowAcc { values: st.values, norm2: 0, status: 3 }; }
+    if w2.value < -100 || w2.value > 100 { return PackRowAcc { values: st.values, norm2: 0, status: 2 }; }
+    let sq: IntChecked = c_mul(center, center);
+    if !sq.ok { return PackRowAcc { values: st.values, norm2: 0, status: 3 }; }
+    let sum_sq: IntChecked = c_add(st.norm2, sq.value);
+    if !sum_sq.ok { return PackRowAcc { values: st.values, norm2: 0, status: 3 }; }
+    return PackRowAcc { values: replace(st.values, base + d, w2.value), norm2: sum_sq.value, status: 0 };
+}
+
+// Lower a valid LearnCandidate to an exact bounded affine mncs.models.micro.Model
+// with score_k(x) = 2*c_k.x - ||c_k||^2 and relu = false.
+// Explicitly refuses (status = 2) if any weight or bias exceeds [-100, 100]; never clips.
+fn lower_to_micro(c: LearnCandidate) -> (result: LowerResult) {
+    let empty_m: Model = empty_parameter_model();
+    if !candidate_valid(c) { return LowerResult { status: 1, model: empty_m }; }
+    let zero100: [i64; 100] = [0; 100];
+    iterate k up_to 4 carrying acc: PackAcc = PackAcc { values: zero100, status: 0 } {
+        next acc = pack_class_row(acc, c, k);
+    }
+    if acc.status != 0 { return LowerResult { status: acc.status, model: empty_m }; }
+    let topo: Topology = Topology { inputs: c.ndim as u64, hidden: 0, outputs: c.nclasses as u64, relu: false };
+    let count: u64 = parameter_count(topo);
+    let m: Model = Model {
+        identity: c.identity,
+        topology: topo,
+        parameters: Parameters {
+            values: acc.values[0..count],
+            revision: c.revision,
+            parent: c.parent,
+            provenance: c.provenance
+        }
+    };
+    if !model_valid(m) { return LowerResult { status: 2, model: empty_m }; }
+    return LowerResult { status: 0, model: m };
+}
+
+record DistAcc { dist2: i64, ok: bool }
+
+fn centroid_dist2(c: LearnCandidate, k: u64, x: Signal) -> (result: DistAcc) {
+    let count: i64 = c.counts[k];
+    let row: [i64; 4] = c.sums[k];
+    iterate d up_to 4 carrying acc: DistAcc = DistAcc { dist2: 0, ok: true } {
+        next acc = add_sq_diff(acc, row[d], count, x.values[d], c.ndim, d);
+    }
+    return acc;
+}
+
+fn add_sq_diff(acc: DistAcc, total: i64, count: i64, feat: i64, ndim: i64, d: u64) -> (result: DistAcc) {
+    if !acc.ok || (d as i64) >= ndim { return acc; }
+    let center: i64 = total / count;
+    let diff: IntChecked = c_sub(feat, center);
+    if !diff.ok { return DistAcc { dist2: 0, ok: false }; }
+    let sq: IntChecked = c_mul(diff.value, diff.value);
+    if !sq.ok { return DistAcc { dist2: 0, ok: false }; }
+    let next_sum: IntChecked = c_add(acc.dist2, sq.value);
+    if !next_sum.ok { return DistAcc { dist2: 0, ok: false }; }
+    return DistAcc { dist2: next_sum.value, ok: true };
+}
+
+record BestPick { label: i64, dist2: i64, ok: bool }
+
+fn eval_centroid_step(c: LearnCandidate, x: Signal, k: u64, best: BestPick) -> (result: BestPick) {
+    if !best.ok || (k as i64) >= c.nclasses || k == 0 { return best; }
+    let d2: DistAcc = centroid_dist2(c, k, x);
+    if !d2.ok { return BestPick { label: 0, dist2: 0, ok: false }; }
+    // Strict less-than preserves lowest class slot index on ties.
+    if d2.dist2 < best.dist2 {
+        return BestPick { label: c.class_ids[k], dist2: d2.dist2, ok: true };
+    }
+    return best;
+}
+
+// Narrowly scoped exact nearest-centroid component for any valid LearnCandidate,
+// including candidates whose affine bias -||c_k||^2 exceeds micro's [-100, 100] range.
+fn eval_centroid(c: LearnCandidate, x: Signal) -> (result: Classification) {
+    if !candidate_valid(c) { return Classification { status: 1, label: 0, dist2: 0, score: 0, multiplies: 0, additions: 0 }; }
+    if x.width != (c.ndim as u64) { return Classification { status: 2, label: 0, dist2: 0, score: 0, multiplies: 0, additions: 0 }; }
+    iterate pad_i over x.values carrying pad_ok: bool = true {
+        next pad_ok = pad_ok && (pad_i < x.width || x.values[pad_i] == 0);
+    }
+    if !pad_ok { return Classification { status: 2, label: 0, dist2: 0, score: 0, multiplies: 0, additions: 0 }; }
+    let first: DistAcc = centroid_dist2(c, 0, x);
+    if !first.ok { return Classification { status: 3, label: 0, dist2: 0, score: 0, multiplies: 0, additions: 0 }; }
+    let seed: BestPick = BestPick { label: c.class_ids[0], dist2: first.dist2, ok: true };
+    iterate k up_to 4 carrying best: BestPick = seed {
+        next best = eval_centroid_step(c, x, k, best);
+    }
+    if !best.ok { return Classification { status: 3, label: 0, dist2: 0, score: 0, multiplies: 0, additions: 0 }; }
+    let ops: u64 = (c.ndim as u64) * (c.nclasses as u64);
+    return Classification { status: 0, label: best.label, dist2: best.dist2, score: 0 - best.dist2, multiplies: ops, additions: ops };
+}
+
+fn signal_norm2(x: Signal) -> (result: DistAcc) {
+    iterate d up_to 4 carrying acc: DistAcc = DistAcc { dist2: 0, ok: true } {
+        next acc = add_x_sq(acc, x.values[d], x.width, d);
+    }
+    return acc;
+}
+
+fn add_x_sq(acc: DistAcc, val: i64, width: u64, d: u64) -> (result: DistAcc) {
+    if !acc.ok || d >= width { return acc; }
+    let sq: IntChecked = c_mul(val, val);
+    if !sq.ok { return DistAcc { dist2: 0, ok: false }; }
+    let s: IntChecked = c_add(acc.dist2, sq.value);
+    if !s.ok { return DistAcc { dist2: 0, ok: false }; }
+    return DistAcc { dist2: s.value, ok: true };
+}
+
+record ScorePick { label: i64, score: i64 }
+
+// Classify via the lowered micro.Model (score_k = 2*c_k.x - ||c_k||^2),
+// recovering exact dist2 = ||x||^2 - best_score.
+fn classify_micro(c: LearnCandidate, m: Model, x: Signal) -> (result: Classification) {
+    if !candidate_valid(c) { return Classification { status: 1, label: 0, dist2: 0, score: 0, multiplies: 0, additions: 0 }; }
+    let inf: Inference = infer(m, x);
+    if inf.status == 1 { return Classification { status: 1, label: 0, dist2: 0, score: 0, multiplies: 0, additions: 0 }; }
+    if inf.status != 0 { return Classification { status: 2, label: 0, dist2: 0, score: 0, multiplies: 0, additions: 0 }; }
+    let out: Signal = inf.output;
+    if out.width != (c.nclasses as u64) { return Classification { status: 1, label: 0, dist2: 0, score: 0, multiplies: 0, additions: 0 }; }
+    let seed: ScorePick = ScorePick { label: c.class_ids[0], score: out.values[0] };
+    iterate k up_to 4 carrying best: ScorePick = seed {
+        let active: bool = k > 0 && (k as i64) < c.nclasses;
+        // Strict greater-than preserves lowest class slot index on ties.
+        let better: bool = active && out.values[k] > best.score;
+        next best = ScorePick { label: select(better, c.class_ids[k], best.label), score: select(better, out.values[k], best.score) };
+    }
+    let xn2: DistAcc = signal_norm2(x);
+    if !xn2.ok { return Classification { status: 3, label: 0, dist2: 0, score: 0, multiplies: inf.multiplies, additions: inf.additions }; }
+    let d2: IntChecked = c_sub(xn2.dist2, best.score);
+    if !d2.ok { return Classification { status: 3, label: 0, dist2: 0, score: 0, multiplies: inf.multiplies, additions: inf.additions }; }
+    return Classification { status: 0, label: best.label, dist2: d2.value, score: best.score, multiplies: inf.multiplies, additions: inf.additions };
+}
+
+fn external_links(ndim: u64, contract: u64) -> (result: [Link; 8]) {
+    let seed: [Link; 8] = [blank_link(), blank_link(), blank_link(), blank_link(), blank_link(), blank_link(), blank_link(), blank_link()];
+    iterate i up_to 8 carrying links: [Link; 8] = seed {
+        next links = replace(links, i, select(i < ndim, Link { source: 0, lane: i, contract: contract }, blank_link()));
+    }
+    return links;
+}
+
+// Compose a lowered 2-class Learn micro.Model (row 0) with a second compatible
+// decision-margin node (row 1) that consumes both class scores (s_0, s_1).
+fn compose_two_class(
+    m: Model,
+    assembly_id: u64,
+    assembly_rev: u64,
+    assembly_parent: u64,
+    assembly_prov: u64,
+    second_id: u64,
+    second_weights: [i64; 3],
+    second_margin: i64
+) -> (result: Assembly) {
+    let t: Topology = m.topology;
+    let n0: Node = Node {
+        identity: m.identity,
+        operation: Operation.Learned,
+        model: m,
+        inputs: external_links(t.inputs, 1),
+        ninput: t.inputs,
+        output_contract: 10,
+        margin: -1
+    };
+    let w_view: [i64; up_to 100] = second_weights;
+    let m1: Model = Model {
+        identity: second_id,
+        topology: Topology { inputs: 2, hidden: 0, outputs: 1, relu: false },
+        parameters: Parameters { values: w_view, revision: 1, parent: 0, provenance: assembly_prov }
+    };
+    let n1_links: [Link; 8] = [
+        Link { source: 1, lane: 0, contract: 10 },
+        Link { source: 1, lane: 1, contract: 10 },
+        blank_link(), blank_link(), blank_link(), blank_link(), blank_link(), blank_link()
+    ];
+    let n1: Node = Node {
+        identity: second_id,
+        operation: Operation.Learned,
+        model: m1,
+        inputs: n1_links,
+        ninput: 2,
+        output_contract: 20,
+        margin: second_margin
+    };
+    let ns: [Node; 16] = replace(replace(empty_nodes(), 0, n0), 1, n1);
+    return Assembly {
+        identity: assembly_id,
+        revision: assembly_rev,
+        parent: assembly_parent,
+        provenance: assembly_prov,
+        nodes: ns,
+        count: 2,
+        external_contracts: [1, 1, 1, 1, 0, 0, 0, 0],
+        external_width: t.inputs
+    };
+}

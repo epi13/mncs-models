@@ -173,6 +173,27 @@
         "tree=.",
         "--"
       ]
+    },
+    "handoff": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../tests/handoff_app.json"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib",
+          "root_env": "MNCS_STDLIB_ROOT",
+          "suffix": "library"
+        },
+        "--grant-structured",
+        "records",
+        "--step-budget",
+        "128000000",
+        "--"
+      ]
     }
   }
 }

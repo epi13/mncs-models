@@ -1,0 +1,300 @@
+mncs 0.18;
+module mncs.models.handoff_tests;
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.models.micro;
+use mncs.models.compose;
+use mncs.models.residual;
+use mncs.models.handoff;
+
+// 3D fixture: sums [-14, 6, -4] and [8, -4, 12], counts [2, 2].
+// Centroids: c0 = (-7, 3, -2) => ||c0||^2 = 62; c1 = (4, -2, 6) => ||c1||^2 = 56.
+// Weights: 2*c0 = (-14, 6, -4), b0 = -62; 2*c1 = (8, -4, 12), b1 = -56. All in [-100, 100].
+fn fixture_3d(rev: u64, parent: u64, prov: u64) -> (result: LearnCandidate) {
+    return LearnCandidate {
+        identity: 501,
+        revision: rev,
+        parent: parent,
+        provenance: prov,
+        dataset_digest_id: 9001,
+        ndim: 3,
+        nclasses: 2,
+        class_ids: [0, 1, 0, 0],
+        counts: [2, 2, 0, 0],
+        sums: [[-14, 6, -4, 0], [8, -4, 12, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
+        admitted: true
+    };
+}
+
+// Separately trained 3D candidate B (shifted centroids):
+// c0 = (2, -1, 0) => ||c0||^2 = 5; c1 = (-6, 4, -2) => ||c1||^2 = 56.
+fn fixture_3d_candidate_b(rev: u64, parent: u64, prov: u64) -> (result: LearnCandidate) {
+    return LearnCandidate {
+        identity: 501,
+        revision: rev,
+        parent: parent,
+        provenance: prov,
+        dataset_digest_id: 9002,
+        ndim: 3,
+        nclasses: 2,
+        class_ids: [0, 1, 0, 0],
+        counts: [2, 2, 0, 0],
+        sums: [[4, -2, 0, 0], [-12, 8, -4, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
+        admitted: true
+    };
+}
+
+// Distinct symmetric tie fixture with reordered labels [9, 2]:
+// c0 = (-3, 0), c1 = (3, 0) => at origin (0, 0), dist2 = 9 for both; slot 0 (label 9) wins.
+fn fixture_symmetric_tie() -> (result: LearnCandidate) {
+    return LearnCandidate {
+        identity: 502,
+        revision: 4,
+        parent: 0,
+        provenance: 702,
+        dataset_digest_id: 9003,
+        ndim: 2,
+        nclasses: 2,
+        class_ids: [9, 2, 0, 0],
+        counts: [2, 2, 0, 0],
+        sums: [[-6, 0, 0, 0], [6, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
+        admitted: true
+    };
+}
+
+// examples/two-class.json state: c0 = (1, 0) (b0 = -1), c1 = (11, 0) (b1 = -121 < -100).
+fn fixture_two_class_out_of_micro_range() -> (result: LearnCandidate) {
+    return LearnCandidate {
+        identity: 503,
+        revision: 4,
+        parent: 0,
+        provenance: 703,
+        dataset_digest_id: 9004,
+        ndim: 2,
+        nclasses: 2,
+        class_ids: [0, 1, 0, 0],
+        counts: [2, 2, 0, 0],
+        sums: [[2, 0, 0, 0], [22, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
+        admitted: true
+    };
+}
+
+fn obs3(x0: i64, x1: i64, x2: i64, ev: u64) -> (result: Observation) {
+    return Observation {
+        signal: Signal { values: [x0, x1, x2, 0, 0, 0, 0, 0], width: 3 },
+        statuses: [0, 0, 0, 0, 0, 0, 0, 0],
+        evidence: [ev, ev + 1, ev + 2, 0, 0, 0, 0, 0],
+        event: ev
+    };
+}
+
+test origin_3d_exact_distances_and_micro_equivalence() -> (result: TestResult) {
+    let c: LearnCandidate = fixture_3d(4, 0, 701);
+    let low: LowerResult = lower_to_micro(c);
+    let origin: Signal = Signal { values: [0, 0, 0, 0, 0, 0, 0, 0], width: 3 };
+    let cm: Classification = classify_micro(c, low.model, origin);
+    let ce: Classification = eval_centroid(c, origin);
+    let inf: Inference = infer(low.model, origin);
+    let out: Signal = inf.output;
+    // At origin: score0 = -62 (dist2 = 62), score1 = -56 (dist2 = 56) => label 1 wins!
+    let neg_pt: Signal = Signal { values: [-10, 5, -3, 0, 0, 0, 0, 0], width: 3 };
+    let cm2: Classification = classify_micro(c, low.model, neg_pt);
+    let ce2: Classification = eval_centroid(c, neg_pt);
+    // At (-10, 5, -3): dist2(c0) = (-3)^2 + 2^2 + (-1)^2 = 14; dist2(c1) = (-14)^2 + 7^2 + (-9)^2 = 326 => label 0, dist2 = 14
+    return from_assertion(equals_bool(true,
+        low.status == 0 && inf.status == 0 && out.values[0] == -62 && out.values[1] == -56 &&
+        cm.status == 0 && cm.label == 1 && cm.dist2 == 56 &&
+        ce.status == 0 && ce.label == 1 && ce.dist2 == 56 &&
+        cm2.status == 0 && cm2.label == 0 && cm2.dist2 == 14 &&
+        ce2.status == 0 && ce2.label == 0 && ce2.dist2 == 14, 901));
+}
+
+test truncation_ties_reordered_labels_and_single_class() -> (result: TestResult) {
+    // Truncating division toward zero: (-13) / 2 = -6 (NOT floor -7).
+    let trunc_c: LearnCandidate = LearnCandidate {
+        identity: 504, revision: 2, parent: 0, provenance: 704, dataset_digest_id: 9005,
+        ndim: 1, nclasses: 1, class_ids: [7, 0, 0, 0], counts: [2, 0, 0, 0],
+        sums: [[-13, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], admitted: true
+    };
+    let low_t: LowerResult = lower_to_micro(trunc_c);
+    let x_neg6: Signal = Signal { values: [-6, 0, 0, 0, 0, 0, 0, 0], width: 1 };
+    let cmt: Classification = classify_micro(trunc_c, low_t.model, x_neg6);
+    let cet: Classification = eval_centroid(trunc_c, x_neg6);
+
+    // Distinct symmetric tie fixture with reordered labels [9, 2]: tie at (0, 0) picks slot 0 => label 9!
+    let tie_c: LearnCandidate = fixture_symmetric_tie();
+    let low_tie: LowerResult = lower_to_micro(tie_c);
+    let x_tie: Signal = Signal { values: [0, 0, 0, 0, 0, 0, 0, 0], width: 2 };
+    let cm_tie: Classification = classify_micro(tie_c, low_tie.model, x_tie);
+    let ce_tie: Classification = eval_centroid(tie_c, x_tie);
+    let x_right: Signal = Signal { values: [1, 0, 0, 0, 0, 0, 0, 0], width: 2 };
+    let cm_r: Classification = classify_micro(tie_c, low_tie.model, x_right);
+    let ce_r: Classification = eval_centroid(tie_c, x_right);
+
+    return from_assertion(equals_bool(true,
+        low_t.status == 0 && cmt.status == 0 && cmt.label == 7 && cmt.dist2 == 0 && cet.label == 7 && cet.dist2 == 0 &&
+        low_tie.status == 0 && cm_tie.status == 0 && cm_tie.label == 9 && cm_tie.dist2 == 9 &&
+        ce_tie.status == 0 && ce_tie.label == 9 && ce_tie.dist2 == 9 &&
+        cm_r.status == 0 && cm_r.label == 2 && cm_r.dist2 == 4 &&
+        ce_r.status == 0 && ce_r.label == 2 && ce_r.dist2 == 4, 902));
+}
+
+test out_of_micro_range_refused_without_clipping_and_exact_fallback_works() -> (result: TestResult) {
+    // examples/two-class.json has c1 = (11, 0) => bias = -121 < -100.
+    // lower_to_micro MUST refuse (status 2); eval_centroid computes exact dist2 = 1 for (12, 0).
+    let tc: LearnCandidate = fixture_two_class_out_of_micro_range();
+    let low: LowerResult = lower_to_micro(tc);
+    let x12: Signal = Signal { values: [12, 0, 0, 0, 0, 0, 0, 0], width: 2 };
+    let exact: Classification = eval_centroid(tc, x12);
+
+    // Exact N-1, N, N+1 micro bias boundary: c=(10,0) => bias -100 (ok), c=(10,1) => bias -101 (refused).
+    let b100: LearnCandidate = LearnCandidate {
+        identity: 505, revision: 1, parent: 0, provenance: 705, dataset_digest_id: 9006,
+        ndim: 2, nclasses: 1, class_ids: [0, 0, 0, 0], counts: [1, 0, 0, 0],
+        sums: [[10, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], admitted: true
+    };
+    let b101: LearnCandidate = LearnCandidate {
+        identity: 506, revision: 1, parent: 0, provenance: 706, dataset_digest_id: 9007,
+        ndim: 2, nclasses: 1, class_ids: [0, 0, 0, 0], counts: [1, 0, 0, 0],
+        sums: [[10, 1, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], admitted: true
+    };
+    let l100: LowerResult = lower_to_micro(b100);
+    let l101: LowerResult = lower_to_micro(b101);
+    return from_assertion(equals_bool(true,
+        low.status == 2 && exact.status == 0 && exact.label == 1 && exact.dist2 == 1 &&
+        l100.status == 0 && l101.status == 2, 903));
+}
+
+test invalid_shapes_limits_unadmitted_and_overflow_refused() -> (result: TestResult) {
+    let c: LearnCandidate = fixture_3d(4, 0, 701);
+    let unadmitted: LearnCandidate = LearnCandidate { ..c, admitted: false };
+    let bad_ndim0: LearnCandidate = LearnCandidate { ..c, ndim: 0 };
+    let bad_ndim4: LearnCandidate = LearnCandidate { ..c, ndim: 4 };
+    let bad_ncls5: LearnCandidate = LearnCandidate { ..c, nclasses: 5 };
+    let bad_x_width: Signal = Signal { values: [1, 2, 0, 0, 0, 0, 0, 0], width: 2 };
+    let r_un: LowerResult = lower_to_micro(unadmitted);
+    let r_d0: LowerResult = lower_to_micro(bad_ndim0);
+    let r_d4: LowerResult = lower_to_micro(bad_ndim4);
+    let r_c5: LowerResult = lower_to_micro(bad_ncls5);
+    let r_w: Classification = eval_centroid(c, bad_x_width);
+
+    // Overflow test: extreme feature value squares past i64::MAX -> classified status 3 (never traps).
+    let extreme: Signal = Signal { values: [4000000000, 0, 0, 0, 0, 0, 0, 0], width: 3 };
+    let r_ov: Classification = eval_centroid(c, extreme);
+
+    // micro input boundary N-1, N, N+1: 999, 1000 (accepted), 1001 (refused status 2).
+    let low: LowerResult = lower_to_micro(c);
+    let x1000: Signal = Signal { values: [1000, 0, 0, 0, 0, 0, 0, 0], width: 3 };
+    let x1001: Signal = Signal { values: [1001, 0, 0, 0, 0, 0, 0, 0], width: 3 };
+    let r_1000: Classification = classify_micro(c, low.model, x1000);
+    let r_1001: Classification = classify_micro(c, low.model, x1001);
+
+    return from_assertion(equals_bool(true,
+        r_un.status == 1 && r_d0.status == 1 && r_d4.status == 1 && r_c5.status == 1 &&
+        r_w.status == 2 && r_ov.status == 3 &&
+        r_1000.status == 0 && r_1001.status == 2, 904));
+}
+
+test composed_execution_projection_refusal_and_bypass() -> (result: TestResult) {
+    let c: LearnCandidate = fixture_3d(4, 0, 701);
+    let low: LowerResult = lower_to_micro(c);
+    // Node 0: 3D->2-class lowered Learn model. Node 1: margin s_1 - s_0 = [-1, 1, 0].
+    let a: Assembly = compose_two_class(low.model, 800, 1, 0, 801, 502, [-1, 1, 0], -1);
+    let o: Observation = obs3(0, 0, 0, 100);
+    let full: Run = run(a, o, 2, Budget { nodes: 16, multiplies: 100 });
+    let proj: Run = run_projected(a, o, 2, Budget { nodes: 16, multiplies: 100 });
+    let t_full: Trace = full.traces[1];
+    let t_proj: Trace = proj.traces[1];
+    // At origin: s0 = -62, s1 = -56 => margin = s1 - s0 = 6.
+    // Ancestors = bit0 | bit1 = 3, evidence_mask = bit0 | bit1 | bit2 = 7.
+
+    // Add an unused 3rd sibling node (Sum of external lanes 0,1) to prove projection skips it.
+    let n2: Node = Node {
+        identity: 503, operation: Operation.Sum, model: blank_model(),
+        inputs: [Link { source: 0, lane: 0, contract: 1 }, Link { source: 0, lane: 1, contract: 1 }, blank_link(), blank_link(), blank_link(), blank_link(), blank_link(), blank_link()],
+        ninput: 2, output_contract: 30, margin: -1
+    };
+    let a3: Assembly = Assembly { ..a, nodes: replace(a.nodes, 2, n2), count: 3 };
+    let r_full3: Run = run(a3, o, 2, Budget { nodes: 16, multiplies: 100 });
+    let r_proj3: Run = run_projected(a3, o, 2, Budget { nodes: 16, multiplies: 100 });
+
+    // Refusal propagation: missing evidence (status 1), budget exhaustion (status 5).
+    let missing_o: Observation = Observation { ..o, statuses: [0, 1, 0, 0, 0, 0, 0, 0] };
+    let r_miss: Run = run(a, missing_o, 2, Budget { nodes: 16, multiplies: 100 });
+    let r_bud: Run = run(a, o, 2, Budget { nodes: 1, multiplies: 100 });
+
+    // Incompatible lane contract & cycle refused by assembly_valid.
+    let bad_n1: Node = Node { ..a.nodes[1], inputs: replace(a.nodes[1].inputs, 0, Link { source: 1, lane: 0, contract: 99 }) };
+    let cyc_n1: Node = Node { ..a.nodes[1], inputs: replace(a.nodes[1].inputs, 0, Link { source: 2, lane: 0, contract: 10 }) };
+    let bad_a: Assembly = Assembly { ..a, nodes: replace(a.nodes, 1, bad_n1) };
+    let cyc_a: Assembly = Assembly { ..a, nodes: replace(a.nodes, 1, cyc_n1) };
+
+    // Deterministic bypass via residual.decide_residual: resolved=true performs ZERO learned work!
+    let b_res: Boundary = Boundary { event: 100, question: 1, established_reference: 11, decision_at: 50, resolved: true, established_answer: 1 };
+    let spec: ResidualSpec = ResidualSpec { question: 1, feature_contract: 1, model_identity: 501, model_revision: 4, benefit_reference: 12, expected_avoided_agent_ms: 10, max_parameters: 20, max_multiplies: 20, margin: 0 };
+    let feats: Features = Features { event: 100, contract: 1, signal: o.signal, references: [1, 2, 3, 0, 0, 0, 0, 0], views: [1, 1, 1, 0, 0, 0, 0, 0], available_at: [10, 10, 10, 0, 0, 0, 0, 0], statuses: [0, 0, 0, 0, 0, 0, 0, 0] };
+    let bypass: ResidualDecision = decide_residual(spec, b_res, feats, low.model);
+
+    return from_assertion(equals_bool(true,
+        full.status == 0 && proj.status == 0 &&
+        t_full.signal.values[0] == 6 && t_proj.signal.values[0] == 6 &&
+        t_full.ancestors == 3 && t_proj.ancestors == 3 &&
+        t_full.evidence_mask == 7 && t_proj.evidence_mask == 7 &&
+        r_full3.status == 0 && r_proj3.status == 0 &&
+        r_proj3.connection_checks < r_full3.connection_checks &&
+        r_miss.status == 1 && r_bud.status == 5 &&
+        !assembly_valid(bad_a) && !assembly_valid(cyc_a) &&
+        bypass.path == 0 && !bypass.invoked && bypass.multiplies == 0 && bypass.parameter_checks == 0, 905));
+}
+
+test candidate_replacement_stale_parent_refusal_rollback_and_sharing() -> (result: TestResult) {
+    let ca: LearnCandidate = fixture_3d(4, 0, 701);
+    let cb: LearnCandidate = fixture_3d_candidate_b(8, 4, 702);
+    let la: LowerResult = lower_to_micro(ca);
+    let lb: LowerResult = lower_to_micro(cb);
+    let a: Assembly = compose_two_class(la.model, 800, 1, 0, 801, 502, [-1, 1, 0], -1);
+    let o: Observation = obs3(0, 0, 0, 100);
+
+    // Candidate A at origin: s0=-62, s1=-56 => margin = +6.
+    let ra: Run = run(a, o, 2, Budget { nodes: 16, multiplies: 100 });
+
+    // Replace Node 0 with separately trained Candidate B (rev 2, parent 1).
+    // Candidate B at origin: c0=(2,-1,0) => s0=-5; c1=(-6,4,-2) => s1=-56 => margin = -51!
+    let swap_b: Swap = rebind(a, 0, lb.model, 2, 802);
+    let rb: Run = run(swap_b.assembly, o, 2, Budget { nodes: 16, multiplies: 100 });
+
+    // Reject stale parent (revision <= current revision) & incompatible topology (ndim=2 vs 3).
+    let stale: Swap = rebind(swap_b.assembly, 0, la.model, 2, 803);
+    let wrong_topo: LowerResult = lower_to_micro(fixture_symmetric_tie());
+    let incompat: Swap = rebind(swap_b.assembly, 0, wrong_topo.model, 3, 803);
+
+    // Roll back to Candidate A (rev 3, parent 2): restores predictions AND trace lineage!
+    let rollback: Swap = rebind(swap_b.assembly, 0, la.model, 3, 804);
+    let r_back: Run = run(rollback.assembly, o, 2, Budget { nodes: 16, multiplies: 100 });
+    let t0_orig: Trace = ra.traces[0];
+    let t0_back: Trace = r_back.traces[0];
+
+    // Original assembly `a` remains completely unchanged.
+    let ra_again: Run = run(a, o, 2, Budget { nodes: 16, multiplies: 100 });
+
+    // Shared parameter reference across two nodes without unintended duplication.
+    let shared_m: Model = Model { identity: 509, topology: la.model.topology, parameters: la.model.parameters };
+    let eq_shared: bool = changes(la.model, shared_m) == 0 && shared_m.parameters.revision == la.model.parameters.revision;
+
+    return from_assertion(equals_bool(true,
+        ra.status == 0 && ra.traces[1].signal.values[0] == 6 &&
+        swap_b.accepted && rb.status == 0 && rb.traces[1].signal.values[0] == -51 &&
+        !stale.accepted && stale.assembly.revision == 2 &&
+        !incompat.accepted && incompat.assembly.revision == 2 &&
+        rollback.accepted && rollback.assembly.parent == 2 &&
+        r_back.status == 0 && r_back.traces[1].signal.values[0] == 6 &&
+        t0_back.revision == t0_orig.revision && t0_back.provenance == t0_orig.provenance &&
+        ra_again.traces[1].signal.values[0] == 6 && eq_shared, 906));
+}
+
+fn handoff_isolated_cost() -> (result: i64) {
+    let c: LearnCandidate = fixture_3d(4, 0, 701);
+    let low: LowerResult = lower_to_micro(c);
+    let cm: Classification = classify_micro(c, low.model, Signal { values: [0, 0, 0, 0, 0, 0, 0, 0], width: 3 });
+    return cm.dist2;
+}

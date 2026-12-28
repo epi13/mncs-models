@@ -99,3 +99,20 @@ jobs:
           bin/mncs-models measure --grant-process "executor=$compiler" --grant-fs "output=$RUNNER_TEMP/stages" -- "$compiler" "$PWD/src:$PWD/tests/fixtures:$MNCS_TEST_ROOT/native:$GITHUB_WORKSPACE/mncs-language/library"
           mkdir "$RUNNER_TEMP/live"
           bin/mncs-models measure --grant-process "executor=$compiler" --grant-fs "output=$RUNNER_TEMP/live" -- "$compiler" "$PWD/src:$PWD/tests/fixtures:$MNCS_TEST_ROOT/native:$GITHUB_WORKSPACE/mncs-language/library" live
+      - name: Verify Learn candidate handoff suite and consumer CLI
+        working-directory: models
+        run: |
+          compiler="$GITHUB_WORKSPACE/bootstrap/target/release/mncs"
+          "$compiler" test tests/native/handoff.mncs \
+            --library "$PWD/src" \
+            --library "$MNCS_TEST_ROOT/native" \
+            --library "$MNCS_STDLIB_ROOT/library" \
+            --step-budget 3000000 \
+            --format text
+          mkdir -p "$RUNNER_TEMP/handoff"
+          cat > "$RUNNER_TEMP/handoff/cand3d.json" << 'EOF'
+          {"schema_version":"mncs.learn-artifact/1","name":"cand3d","algorithm":"centroid_update","operator":0,"scope":0,"timescale":0,"feature_names":["f0","f1","f2"],"state":{"nclasses":2,"class_ids":[0,1,0,0],"counts":[2,2,0,0],"sums":[[-14,6,-4,0],[8,-4,12,0],[0,0,0,0],[0,0,0,0]],"revision":4,"ndim":3},"dataset_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","dataset_rows":4,"config":{"ndim":3},"train":{"rows_seen":4,"rows_used":4,"rows_skipped":0},"revision":4}
+          EOF
+          (cd "$RUNNER_TEMP/handoff" && "$GITHUB_WORKSPACE/models/bin/mncs-models" handoff cand3d.json 0,0,0) | jq -e '.predicted_label == 1 and .dist2 == 56 and .micro_representable == true and .composed == true and .composed_margin == 6 and .assembly_status == 0'
+          jq '.dataset_digest="sha256:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"' "$RUNNER_TEMP/handoff/cand3d.json" > "$RUNNER_TEMP/handoff/bad.json"
+          if (cd "$RUNNER_TEMP/handoff" && "$GITHUB_WORKSPACE/models/bin/mncs-models" handoff bad.json 0,0,0); then exit 1; fi
