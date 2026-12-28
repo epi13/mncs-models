@@ -184,6 +184,12 @@
         },
         "--library",
         {
+          "relative": "../../mncs-test",
+          "root_env": "MNCS_TEST_ROOT",
+          "suffix": "native"
+        },
+        "--library",
+        {
           "relative": "../../mncs-stdlib",
           "root_env": "MNCS_STDLIB_ROOT",
           "suffix": "library"
